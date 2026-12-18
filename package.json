@@ -1,0 +1,23 @@
+{
+  "name": "holt",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --emitDeclarationOnly",
+    "clean": "tsc -b --clean",
+    "test": "npm run build && node --test packages/*/dist/**/*.test.js",
+    "init-data": "npm run build && node packages/bootstrap/dist/cli.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.2"
+  }
+}

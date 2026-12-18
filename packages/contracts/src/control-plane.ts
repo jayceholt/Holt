@@ -1,0 +1,129 @@
+import type {
+  ArtifactUri,
+  ChannelKind,
+  NodeId,
+  RiskLevel,
+  SessionId,
+  TaskId,
+  TimestampMs,
+} from "./primitives.js";
+import type { InboundEnvelope, OutboundReply } from "./channel.js";
+import type { ApprovalDecision } from "./guard.js";
+import type { TaskStatus } from "./ledger.js";
+import type { NodeStatus, WorkerEngine } from "./node.js";
+import type { RouteDecision } from "./routing.js";
+
+/** Streaming text delta emitted during an active foreground router turn. */
+export interface SessionDeltaEvent {
+  type: "session.delta";
+  sessionId: SessionId;
+  turnId: string;
+  delta: string;
+  timestamp: TimestampMs;
+}
+
+/** Finalized reply event emitted when a foreground router turn settles. */
+export interface SessionSettledEvent {
+  type: "session.settled";
+  sessionId: SessionId;
+  turnId: string;
+  reply: OutboundReply;
+  timestamp: TimestampMs;
+}
+
+/** State transition or artifact update emitted by a background worker task. */
+export interface TaskUpdatedEvent {
+  type: "task.updated";
+  taskId: TaskId;
+  sessionId: SessionId;
+  nodeId: NodeId;
+  engine: WorkerEngine;
+  status: TaskStatus;
+  summary: string;
+  artifactRefs: ArtifactUri[];
+  timestamp: TimestampMs;
+}
+
+/** Event requesting human confirmation before executing a risk-classified action. */
+export interface ApprovalRequestedEvent {
+  type: "approval.requested";
+  approvalId: string;
+  taskId: TaskId;
+  sessionId: SessionId;
+  nodeId: NodeId;
+  riskLevel: RiskLevel;
+  actionSummary: string;
+  details?: string;
+  expiresAt?: TimestampMs;
+  timestamp: TimestampMs;
+}
+
+/** Event emitted once an approval request has been resolved. */
+export interface ApprovalResolvedEvent {
+  type: "approval.resolved";
+  approvalId: string;
+  taskId: TaskId;
+  sessionId: SessionId;
+  decision: ApprovalDecision;
+  decidedBy: string;
+  reason?: string;
+  timestamp: TimestampMs;
+}
+
+/** Periodic health/capability event emitted by a worker node. */
+export interface NodeHeartbeatEvent {
+  type: "node.heartbeat";
+  nodeId: NodeId;
+  status: NodeStatus;
+  engines: WorkerEngine[];
+  timestamp: TimestampMs;
+}
+
+/** Discriminated union of all control-plane events streamed to clients and adapters. */
+export type ControlPlaneEvent =
+  | SessionDeltaEvent
+  | SessionSettledEvent
+  | TaskUpdatedEvent
+  | ApprovalRequestedEvent
+  | ApprovalResolvedEvent
+  | NodeHeartbeatEvent;
+
+/** Control-plane request to create a new logical session. */
+export interface CreateSessionRequest {
+  channel: ChannelKind;
+  senderId: string;
+  conversationKey: string;
+  preferredNodeId?: NodeId;
+  preferredEngine?: WorkerEngine;
+  title?: string;
+}
+
+/** Control-plane response returned after creating a session. */
+export interface CreateSessionResponse {
+  sessionId: SessionId;
+  nodeId: NodeId;
+  engine: WorkerEngine;
+  createdAt: TimestampMs;
+}
+
+/** Control-plane request to route and process an inbound message. */
+export type SendMessageRequest = InboundEnvelope;
+
+/** Control-plane response returned after accepting and routing a message. */
+export interface SendMessageResponse {
+  accepted: boolean;
+  sessionId: SessionId;
+  turnId: string;
+  routeDecision: RouteDecision;
+  reply?: OutboundReply;
+}
+
+/** Control-plane request to approve, edit args for, or reject a pending approval gate. */
+export interface SubmitApprovalRequest {
+  approvalId: string;
+  decision: ApprovalDecision;
+  editedArgs?: Record<string, unknown>;
+  decidedBy: string;
+  reason?: string;
+  decidedAt: TimestampMs;
+}
