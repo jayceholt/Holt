@@ -63,6 +63,23 @@ storeTest("pending events survive reopening in timestamp and ID order until ack"
   }
 });
 
+storeTest("two consumers can read the same event but only one can acknowledge it", (store, file) => {
+  const first = store.mailbox;
+  const peer = HoltStateStore.open(file);
+  try {
+    const expected = { ...event("shared"), consumed: false };
+    first.enqueue(event("shared"));
+    assert.deepEqual(first.listPending(), [expected]);
+    assert.deepEqual(peer.mailbox.listPending(), [expected]);
+    assert.equal(peer.mailbox.ack("shared"), true);
+    assert.equal(first.ack("shared"), false);
+    assert.deepEqual(first.listPending(), []);
+    assert.deepEqual(first.get("shared"), { ...expected, consumed: true });
+  } finally {
+    peer.close();
+  }
+});
+
 storeTest("listPending filters before limiting and rejects invalid arguments", ({ mailbox }) => {
   const a = mailbox.enqueue(event("a", "outbound"));
   const b = mailbox.enqueue(event("b"));
@@ -71,9 +88,63 @@ storeTest("listPending filters before limiting and rejects invalid arguments", (
   assert.deepEqual(mailbox.listPending("inbound", 1), [b]);
   assert.deepEqual(mailbox.listPending(undefined, 2), [a, b]);
   assert.throws(() => mailbox.listPending("bad" as MailboxDirection), RangeError);
-  for (const limit of [0, -1, 1.5, NaN]) {
+  for (const limit of [0, -1, 1.5, NaN, Infinity, 2 ** 53]) {
     assert.throws(() => mailbox.listPending(undefined, limit), RangeError);
   }
+});
+
+storeTest("invalid messages never enter the pending queue", ({ mailbox }) => {
+  for (const payload of [{ x: [undefined] }, { toJSON: () => null }, { x: { ["__proto__"]: {} } }]) {
+    assert.throws(() => mailbox.enqueue({ ...event("bad"), payload }), /Invalid MailboxEnqueueInput/);
+  }
+  assert.throws(() => mailbox.enqueue(event("bad", "inbound", 2 ** 53)), RangeError);
+  assert.deepEqual(mailbox.listPending(), []);
+});
+
+storeTest("malformed or unsafe stored messages fail closed without acknowledgement", ({ mailbox, db }) => {
+  mailbox.enqueue(event("a"));
+  const update = db.prepare("UPDATE mailbox_events SET payload_json = ?");
+  for (const json of ['{"x":[{"__proto__":{}}]}', '[]', 'null', '{"n":1e999}']) {
+    update.run(json);
+    assert.throws(() => mailbox.get("a"), /Invalid mailbox_events row/);
+    assert.throws(() => mailbox.listPending(), /Invalid mailbox_events row/);
+  }
+  db.exec("DROP TRIGGER validate_mailbox_events_UPDATE");
+  update.run("{");
+  assert.throws(() => mailbox.listPending(), /Invalid JSON in mailbox_events.payload_json/);
+  assert.equal(db.prepare("SELECT consumed FROM mailbox_events").get()?.consumed, 0);
+});
+
+storeTest("a stored ID with a null byte cannot be mistaken for another event", ({ mailbox, db }) => {
+  mailbox.enqueue(event("a"));
+  mailbox.enqueue(event("b"));
+  db.prepare("UPDATE mailbox_events SET event_id = ? WHERE event_id = 'b'").run("a\0b");
+  assert.throws(() => mailbox.listPending(), /Invalid mailbox_events row/);
+  assert.equal(mailbox.get("a")?.consumed, false);
+});
+
+test("open rejects a database that cannot enable WAL", () => {
+  assert.throws(() => HoltStateStore.open(":memory:"), /requires WAL/);
+});
+
+storeTest("open rejects incompatible columns and primary keys and releases the file", (store, file) => {
+  store.db.exec("ALTER TABLE task_ledger RENAME COLUMN goal TO wrong_name");
+  store.close();
+  assert.throws(() => HoltStateStore.open(file), /Incompatible Holt database schema for task_ledger/);
+  const db = new DatabaseSync(file);
+  try {
+    db.exec(`ALTER TABLE task_ledger RENAME COLUMN wrong_name TO goal;
+      DROP TABLE mailbox_events;
+      CREATE TABLE mailbox_events (
+        event_id TEXT NOT NULL, direction TEXT NOT NULL, task_id TEXT NOT NULL,
+        node_id TEXT NOT NULL, payload_json TEXT NOT NULL, consumed INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )`);
+  } finally {
+    db.close();
+  }
+  assert.throws(() => HoltStateStore.open(file), /Incompatible Holt database schema for mailbox_events/);
+  rmSync(file);
 });
 
 test("open rejects an uninitialized database", () => {

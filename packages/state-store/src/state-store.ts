@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { SqliteRouteTableStore } from "./route-table-store.js";
 import { SqliteTaskLedgerStore } from "./task-ledger-store.js";
 import { SqliteMailboxStore } from "./mailbox-store.js";
+import { verifySchema } from "./sqlite.js";
 
 export class HoltStateStore {
   readonly db: DatabaseSync;
@@ -19,14 +20,13 @@ export class HoltStateStore {
   static open(dbFilePath: string): HoltStateStore {
     const db = new DatabaseSync(dbFilePath);
     try {
-      db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-      const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
-      const missing = ["route_entries", "task_ledger", "mailbox_events"].filter(
-        (name) => !table.get(name),
-      );
-      if (missing.length) {
-        throw new Error(`Holt database missing required tables: ${missing.join(", ")}. Run initDataDir first.`);
+      db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+      if (db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode !== "wal" ||
+          db.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 1 ||
+          db.prepare("PRAGMA busy_timeout").get()?.timeout !== 5000) {
+        throw new Error("SQLite requires WAL, foreign_keys and a 5000 ms busy_timeout");
       }
+      verifySchema(db);
       return new HoltStateStore(db);
     } catch (err) {
       db.close();

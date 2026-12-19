@@ -417,6 +417,9 @@ describe("validateMailboxEnqueueInput", () => {
   const timestamp = "createdAt must be a finite non-negative TimestampMs";
   const cases: [string, Record<string, unknown>, string][] = [
     ["blank eventId", { eventId: "  " }, "eventId must be a non-empty string"],
+    ["numeric eventId", { eventId: 1 }, "eventId must be a non-empty string"],
+    ["embedded null", { eventId: "e\0x" }, "eventId must be well-formed Unicode without null bytes"],
+    ["unpaired surrogate", { eventId: "\ud800" }, "eventId must be well-formed Unicode without null bytes"],
     ["unknown direction", { direction: "both" }, "direction must be a valid MailboxDirection"],
     ["task traversal", { taskId: "../task" }, `taskId ${segment}`],
     ["reserved node name", { nodeId: "CON" }, `nodeId ${segment}`],
@@ -425,12 +428,28 @@ describe("validateMailboxEnqueueInput", () => {
     ["primitive", { payload: 1 }, plain],
     ["custom prototype", { payload: { __proto__: { polluted: true } } }, plain],
     ["own __proto__ key", { payload: { ["__proto__"]: {} } }, plain],
+    ["nested __proto__", { payload: { rows: [{ ["__proto__"]: {} }] } }, json],
+    ["nested custom prototype", { payload: { row: new Date() } }, json],
+    ["undefined property", { payload: { row: { x: undefined } } }, json],
+    ["undefined element", { payload: { rows: [undefined] } }, json],
+    ["sparse array", { payload: { rows: Array(1) } }, json],
+    ["nested NaN", { payload: { row: { x: NaN } } }, json],
+    ["nested Infinity", { payload: { rows: [Infinity] } }, json],
+    ["symbol", { payload: { x: Symbol() } }, json],
+    ["function", { payload: { x: () => 1 } }, json],
+    ["custom JSON output", { payload: { toJSON: () => 1 } }, json],
     ["cycle", { payload: circular }, json],
     ["nested BigInt", { payload: { values: [1n] } }, json],
     ["undefined JSON output", { payload: { toJSON: () => undefined } }, json],
     ["negative timestamp", { createdAt: -1 }, timestamp],
     ["NaN timestamp", { createdAt: NaN }, timestamp],
   ];
+
+  it("allows repeated references to the same non-circular JSON object", () => {
+    const row = { x: 0 };
+    const input = { ...base, payload: { rows: [row, row] } };
+    assert.deepEqual(validateMailboxEnqueueInput(input), { ok: true, value: input });
+  });
 
   for (const [name, patch, error] of cases) {
     it(`rejects ${name}`, () => {

@@ -6,28 +6,37 @@ import {
   type MailboxEvent,
   type MailboxStore,
 } from "@holt/contracts";
+import { checkTimestamp, parseJson, selectColumns, sqliteText } from "./sqlite.js";
+
+const columns = selectColumns("mailbox_events");
 
 function toEvent(row: Record<string, unknown>): MailboxEvent {
-  return {
-    eventId: row.event_id as string,
-    direction: row.direction as MailboxDirection,
-    taskId: row.task_id as string,
-    nodeId: row.node_id as string,
-    payload: JSON.parse(row.payload_json as string) as Record<string, unknown>,
-    consumed: row.consumed === 1,
-    createdAt: row.created_at as number,
-  };
+  const validation = validateMailboxEnqueueInput({
+    eventId: row.event_id,
+    direction: row.direction,
+    taskId: row.task_id,
+    nodeId: row.node_id,
+    payload: parseJson(row.payload_json, "mailbox_events.payload_json"),
+    createdAt: row.created_at,
+  });
+  if (row.has_null_byte || !validation.ok || (row.consumed !== 0 && row.consumed !== 1)) {
+    throw new Error("Invalid mailbox_events row");
+  }
+  checkTimestamp(validation.value.createdAt);
+  return { ...validation.value, consumed: row.consumed === 1 };
 }
 
 export class SqliteMailboxStore implements MailboxStore {
   constructor(private readonly db: DatabaseSync) {}
 
-  enqueue(input: MailboxEnqueueInput): MailboxEvent {
-    const validation = validateMailboxEnqueueInput(input);
+  enqueue(event: MailboxEnqueueInput): MailboxEvent {
+    const validation = validateMailboxEnqueueInput(event);
     if (!validation.ok) {
       throw new Error(`Invalid MailboxEnqueueInput: ${validation.errors.join("; ")}`);
     }
 
+    const input = validation.value;
+    checkTimestamp(input.createdAt);
     const payloadJson = JSON.stringify(input.payload);
     this.db.prepare(`
       INSERT INTO mailbox_events
@@ -47,7 +56,8 @@ export class SqliteMailboxStore implements MailboxStore {
   }
 
   get(eventId: string): MailboxEvent | undefined {
-    const row = this.db.prepare("SELECT * FROM mailbox_events WHERE event_id = ?").get(eventId);
+    const row = this.db.prepare(`SELECT ${columns} FROM mailbox_events WHERE event_id = ?`)
+      .get(sqliteText(eventId));
     return row && toEvent(row);
   }
 
@@ -59,7 +69,7 @@ export class SqliteMailboxStore implements MailboxStore {
       throw new RangeError("limit must be a positive safe integer");
     }
 
-    let sql = "SELECT * FROM mailbox_events WHERE consumed = 0";
+    let sql = `SELECT ${columns} FROM mailbox_events WHERE consumed = 0`;
     const params: (string | number)[] = [];
     if (direction !== undefined) {
       sql += " AND direction = ?";
@@ -76,7 +86,7 @@ export class SqliteMailboxStore implements MailboxStore {
   ack(eventId: string): boolean {
     const result = this.db.prepare(
       "UPDATE mailbox_events SET consumed = 1 WHERE event_id = ? AND consumed = 0",
-    ).run(eventId);
+    ).run(sqliteText(eventId));
     return Number(result.changes) > 0;
   }
 }

@@ -207,14 +207,47 @@ function toResult<T>(input: unknown, errors: string[]): ValidationResult<T> {
   return { ok: true, value: input as T };
 }
 
+// JSON.stringify silently drops undefined properties, fills array holes and
+// converts non-finite numbers to null. Accept only plain JSON data properties.
+function isJsonData(value: unknown, ancestors = new Set<object>()): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "object" || ancestors.has(value)) return false;
+
+  const array = Array.isArray(value);
+  const keys = Reflect.ownKeys(value);
+  if (array) {
+    if (Object.getPrototypeOf(value) !== Array.prototype || keys.length !== value.length + 1) {
+      return false;
+    }
+  } else if (!isPlainObject(value)) {
+    return false;
+  }
+
+  ancestors.add(value);
+  for (const [index, key] of keys.entries()) {
+    if (array && key === "length") continue;
+    if (typeof key !== "string" || (array && key !== String(index))) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor?.enumerable || !("value" in descriptor) ||
+        !isJsonData(descriptor.value, ancestors)) return false;
+  }
+  ancestors.delete(value);
+  return true;
+}
+
 export function validateMailboxEnqueueInput(
-  input: unknown,
+  value: unknown,
 ): ValidationResult<MailboxEnqueueInput> {
-  if (!isPlainObject(input)) {
+  if (!isPlainObject(value)) {
     return { ok: false, errors: ["MailboxEnqueueInput must be a plain object"] };
   }
+  const input = { ...value };
   const errors: string[] = [];
   requireNonEmptyString(input, "eventId", errors);
+  if (typeof input.eventId === "string" && /[\0\p{Surrogate}]/u.test(input.eventId)) {
+    errors.push("eventId must be well-formed Unicode without null bytes");
+  }
   requireEnum(input, "direction", MAILBOX_DIRECTIONS, "MailboxDirection", errors);
   requireSegmentId(input, "taskId", errors);
   requireSegmentId(input, "nodeId", errors);
@@ -223,7 +256,7 @@ export function validateMailboxEnqueueInput(
   } else {
     const message = "payload must be JSON-serializable";
     try {
-      if (JSON.stringify(input.payload) === undefined) errors.push(message);
+      if (!isJsonData(input.payload)) errors.push(message);
     } catch {
       errors.push(message);
     }

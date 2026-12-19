@@ -8,13 +8,13 @@ import { initDataDir } from "@holt/bootstrap";
 import { buildRouteKey, resolveFastPathRoute, type RouteEntry } from "@holt/contracts";
 import { SqliteRouteTableStore } from "./index.js";
 
-function storeTest(name: string, check: (store: SqliteRouteTableStore) => void): void {
+function storeTest(name: string, check: (store: SqliteRouteTableStore, db: DatabaseSync) => void): void {
   test(name, () => {
     const root = mkdtempSync(join(tmpdir(), "holt-routes-"));
     let db: DatabaseSync | undefined;
     try {
       db = new DatabaseSync(initDataDir(root).paths.dbFile);
-      check(new SqliteRouteTableStore(db));
+      check(new SqliteRouteTableStore(db), db);
     } finally {
       db?.close();
       rmSync(root, { recursive: true, force: true });
@@ -73,9 +73,9 @@ storeTest("lists only the requested session by newest update then ascending key"
 });
 
 storeTest("selects the newest task across channels and breaks ties by key", (store) => {
-  store.upsert(sticky);
   const newer = { ...worker, updatedAt: 21 };
   store.upsert(newer);
+  store.upsert(sticky);
   assert.deepEqual(store.findByActiveTaskId("task", 25), newer);
   store.upsert({ ...worker, updatedAt: 20 });
   assert.deepEqual(store.findByActiveTaskId("task", 25), sticky);
@@ -109,7 +109,17 @@ storeTest("rejects invalid timestamps for lookup and pruning", (store) => {
 storeTest("rejects invalid entries before replacing a stored route", (store) => {
   store.upsert(sticky);
   assert.throws(() => store.upsert({ ...sticky, stickyUntil: 1 }), /Invalid RouteEntry/);
+  assert.throws(() => store.upsert({ ...sticky, sessionId: "session\0x" }), RangeError);
+  assert.throws(() => store.upsert({ ...sticky, stickyUntil: 2 ** 53 }), RangeError);
   assert.deepEqual(store.getByKey(sticky.routeKey), sticky);
+});
+
+storeTest("all route reads reject invalid stored bindings", (store, db) => {
+  store.upsert(sticky);
+  db.exec("DROP TRIGGER validate_route_entries_UPDATE; UPDATE route_entries SET channel = 'cli'");
+  assert.throws(() => store.getByKey(sticky.routeKey), /Invalid route_entries row/);
+  assert.throws(() => store.listBySession("session"), /Invalid route_entries row/);
+  assert.throws(() => store.findByActiveTaskId("task", 25), /Invalid route_entries row/);
 });
 
 storeTest("fast-path routing steers a worker via a cross-channel SQLite lookup", (store) => {
