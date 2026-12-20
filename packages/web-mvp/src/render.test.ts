@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { TaskCard } from "./model.js";
+import type { ApprovalItem, TaskCard } from "./model.js";
 import {
-  esc, renderApprovalPanel, renderChatPanel, renderTaskPanel, renderTopBar, safeHref, sortTasksForTriage, type UiState,
+  esc, renderApprovalPanel, renderChatPanel, renderDrawer, renderFeedback, renderPage, renderRail,
+  renderTaskPanel, renderTopBar, safeHref, sortTasksForTriage, type UiState,
 } from "./render.js";
 
 function task(taskId: string, status: TaskCard["status"] = "running", updatedAt = 0): TaskCard {
@@ -46,104 +47,212 @@ test("safeHref accepts HTTP(S) and rejects executable or malformed URLs", () => 
   }
 });
 
-test("timelines start collapsed and only expand for the selected task", () => {
+function taskDetail(s: UiState, id = "one") {
+  return renderDrawer({ ...s, highlightTaskId: id });
+}
+
+function approvalViews(s: UiState, id = "ap") {
+  return [renderApprovalPanel(s), renderDrawer({ ...s, highlightApprovalId: id })];
+}
+
+function pending(): ApprovalItem {
+  return {
+    approvalId: "ap", taskId: "one", status: "pending", createdAt: 0,
+    riskLevel: "L2_EXTERNAL_WRITE", actionSummary: "Publish", impactDetails: "Public",
+  };
+}
+
+test("inbox filters archives and chat previews the first three actionable tasks in triage order", () => {
+  const s = state(task("old"), task("queued", "queued"), task("recent", "running", 5),
+    task("review", "waiting_review"), task("blocked", "waiting_approval"),
+    { ...task("hidden", "waiting_approval", 10), archived: true });
+  const ids = (html: string) => Array.from(html.matchAll(/data-task="([^"]+)"/g), m => m[1]);
+  assert.deepEqual(ids(renderPage(s, "chat")), ["blocked", "review", "recent"]);
+  assert.deepEqual(ids(renderPage(s, "tasks")), ["blocked", "review", "recent", "old", "queued"]);
+  assert.deepEqual(ids(renderTaskPanel({ ...s, taskTab: "archived" })), ["hidden"]);
+});
+
+test("rail and top bar reflect the current page, theme and environment", () => {
+  const s = state(task("one", "waiting_approval"));
+  s.snapshot.approvals.push(pending());
+  const rail = renderRail(s, "approvals");
+  assert.match(rail, /data-id="approvals" aria-current="page"/);
+  assert.match(rail, /class="count">1</);
+  const bar = renderTopBar(s, "approvals", true);
+  assert.match(bar, /审批台/);
+  assert.match(bar, /浅色/);
+  assert.match(bar, /data-action="switch"/);
+  const local = renderTopBar({ ...s, live: false, theme: "dark" }, "tasks", false);
+  assert.match(local, /深色/);
+  assert.match(local, /data-action="reset"/);
+  assert.doesNotMatch(local, /data-action="switch"/);
+});
+
+test("timeline is confined to the drawer, collapsed by default and expanded per task", () => {
   const s = state(task("one"), task("two"));
-  const closed = renderTaskPanel(s);
-  assert.match(closed, /data-id="one" aria-expanded="false"/);
-  assert.doesNotMatch(closed, /<ol>|started-/);
+  assert.equal(renderDrawer(s), "");
+  const closed = taskDetail(s);
+  assert.match(closed, /data-action="timeline" data-id="one" aria-expanded="false"/);
+  assert.doesNotMatch(closed, /<ol|started-/);
   s.expandedTimelines = new Set(["two"]);
-  const open = renderTaskPanel(s);
-  assert.match(open, /data-id="one" aria-expanded="false"/);
+  assert.doesNotMatch(renderTaskPanel(s), /data-action="timeline"|started-/);
+  assert.match(taskDetail(s), /aria-expanded="false"/);
+  const open = taskDetail(s, "two");
   assert.match(open, /data-id="two" aria-expanded="true"/);
-  assert.match(open, /started-two/);
+  assert.match(open, /<ol[^>]*>.*started-two/);
   assert.doesNotMatch(open, /started-one/);
 });
 
-test("running tasks expose Steer and Reassign with the active inline editor", () => {
-  const s = state(task("one"));
-  const initial = renderTaskPanel(s);
+test("running card offers Steer while the drawer hosts both inline editors", () => {
+  const s = state(task("one"), task("two"));
+  const card = renderTaskPanel(s);
+  assert.match(card, /data-action="task" data-id="one"/);
+  assert.match(card, /data-action="steer" data-id="one"/);
+  assert.doesNotMatch(card, /data-action="reassign"/);
+  const initial = taskDetail(s);
   assert.match(initial, /data-action="steer"/);
   assert.match(initial, /data-action="reassign"/);
-  assert.doesNotMatch(initial, /class="editor"/);
-  const steer = renderTaskPanel({ ...s, steerTaskId: "one" });
-  assert.match(steer, /data-field="steerDraft"/);
-  assert.match(steer, /data-action="submitSteer"/);
-  const reassign = renderTaskPanel({ ...s, reassignTaskId: "one" });
+  assert.match(initial, /data-action="stop"/);
+  assert.doesNotMatch(initial, /data-field=|data-action="advance"/);
+  assert.match(taskDetail({ ...s, live: false }), /data-action="advance"/);
+
+  const steer = taskDetail({ ...s, steerTaskId: "one", steerMode: "followup" });
+  assert.match(steer, /data-id="followup" aria-pressed="true"/);
+  assert.match(steer, /data-field="steerDraft" data-id="one"/);
+  assert.match(steer, /data-action="submitSteer" data-id="one">/);
+  assert.doesNotMatch(steer, /sheet-bottom|reassignEngine/);
+  assert.doesNotMatch(taskDetail({ ...s, steerTaskId: "two" }), /steerDraft/);
+
+  const reassign = taskDetail({ ...s, reassignTaskId: "one", reassignEngine: "agy" });
   assert.match(reassign, /data-field="reassignEngine"/);
+  assert.match(reassign, /value="agy" selected/);
   assert.match(reassign, /data-field="reassignNote"/);
-  assert.match(reassign, /data-action="submitReassign"/);
-});
-
-test("task titles and summaries escape scripts in text and attributes", () => {
-  const html = renderTaskPanel(state({
-    ...task("one"), title: "<script>title</script>", summary: '"<script>summary</script>',
-  }));
-  assert.doesNotMatch(html, /<script>/);
-  assert.ok(html.includes("<h3>&lt;script&gt;title&lt;/script&gt;</h3>"));
-  const summary = "&quot;&lt;script&gt;summary&lt;/script&gt;";
-  assert.ok(html.includes(`title="${summary}">${summary}</p>`));
-});
-
-test("pending approvals show risk, escaped action and impact, and both decisions", () => {
-  const s = state(task("one", "waiting_approval"));
-  for (const riskLevel of ["L2_EXTERNAL_WRITE", "L3_HIGH_SENSITIVE"] as const) {
-    s.snapshot.approvals = [{
-      approvalId: "ap", taskId: "one", status: "pending", createdAt: 0, riskLevel,
-      actionSummary: "Publish <script>bad</script>", impactDetails: "<img src=x>",
-    }];
-    const html = renderApprovalPanel(s);
-    assert.ok(html.includes(riskLevel === "L3_HIGH_SENSITIVE"
-      ? 'class="pill failed">L3 · 高风险' : 'class="pill waiting_approval">L2 · 需确认'));
-    assert.ok(html.includes("<h3>Publish &lt;script&gt;bad&lt;/script&gt;</h3>"));
-    assert.match(html, /&lt;img src=x&gt;/);
-    assert.doesNotMatch(html, /<script>|<img/);
-    assert.match(html, /data-action="approve" data-id="ap"[^>]*>批准本次/);
-    assert.match(html, /data-action="reject" data-id="ap"[^>]*>拒绝/);
+  assert.match(reassign, /data-action="submitReassign" data-id="one">/);
+  assert.doesNotMatch(reassign, /sheet-bottom|steerDraft/);
+  for (const lock of [{ busy: true }, { syncing: true }]) {
+    assert.match(taskDetail({ ...s, ...lock, steerTaskId: "one" }), /data-action="submitSteer"[^>]* disabled/);
+    assert.match(taskDetail({ ...s, ...lock, reassignTaskId: "one" }), /data-action="submitReassign"[^>]* disabled/);
   }
 });
 
-test("untrusted attributes, links, drafts, notices and history stay inert", () => {
-  const payload = '" onfocus="bad"><img src=x></textarea>';
-  const card = task(payload);
-  card.evidence = [
-    { kind: "link", label: payload, href: "javascript:alert(1)" },
-    { kind: "pr", label: payload, href: "https://example.org/" + payload },
-  ];
-  const s = state(card, task("blocked", "waiting_approval"));
-  s.errorBanner = s.toast = s.chatDraft = s.streamingText = s.steerDraft = s.reassignNote = payload;
-  s.steerTaskId = s.reassignTaskId = payload;
-  s.expandedTimelines = new Set([payload]);
-  s.snapshot.messages.push({ messageId: "m", role: "user", text: payload, spawnedTaskId: payload, createdAt: 1 });
-  const item = {
-    taskId: "blocked", actionSummary: "post", impactDetails: "public",
-    riskLevel: "L2_EXTERNAL_WRITE" as const, createdAt: 1,
-  };
-  s.snapshot.approvals.push(
-    { ...item, approvalId: payload, status: "pending" },
-    { ...item, approvalId: "resolved", status: "rejected", reason: payload },
+const payload = '" onfocus="bad"></textarea><img src=x><script>bad</script>';
+const encoded = esc(payload);
+
+function assertInert(html: string, ...fragments: string[]) {
+  assert.doesNotMatch(html, /<img|<script| onfocus="|javascript:|data:text/i);
+  for (const fragment of fragments) assert.ok(html.includes(fragment), fragment);
+}
+
+test("chat escapes both speakers, linked tasks, streamed text, drafts and feedback", () => {
+  const s = state({ ...task(payload), title: "title" + payload });
+  s.snapshot.messages.push(
+    { messageId: "m", role: "user", text: "user" + payload, createdAt: 1 },
+    { messageId: "r", role: "router", text: "router" + payload, spawnedTaskId: payload, createdAt: 2 },
   );
-  s.showResolvedApprovals = true;
-  s.approvalReasons = new Map([[payload, payload]]);
-  const html = [renderTopBar(s), renderTaskPanel(s), renderApprovalPanel(s), renderChatPanel(s)].join("");
-  assert.doesNotMatch(html, /<img| onfocus="|javascript:/i);
-  assert.match(html, /data-id="&quot; onfocus=&quot;/);
-  assert.match(html, /data-approval="&quot; onfocus=&quot;/);
-  assert.match(html, /value="&quot; onfocus=&quot;/);
-  assert.match(html, /href="https:\/\/example.org\/&quot;.*?rel="noopener noreferrer"/);
-  assert.match(html, /started-&quot;/);
-  assert.match(html, /role="alert">&quot;/);
-  assert.match(html, /role="status">&quot;/);
-  assert.match(html, /class="record"[^]*?<p>&quot;/);
+  s.chatDraft = "draft" + payload;
+  s.streamingText = "stream" + payload;
+  assertInert(renderChatPanel(s), "user" + encoded, "router" + encoded, "stream" + encoded,
+    "draft" + encoded + "</textarea>", 'data-id="' + encoded + '"', "title" + encoded);
+  s.errorBanner = s.toast = payload;
+  for (const html of [renderFeedback(s), taskDetail(s, payload)]) {
+    assertInert(html, 'role="alert">' + encoded, 'role="status">' + encoded);
+  }
 });
 
-test("stale editors and pending decisions are unavailable on archived or stopped tasks", () => {
-  const s = state({ ...task("old", "cancelled"), archived: true });
-  s.taskTab = "archived";
-  s.reassignTaskId = "old";
-  s.snapshot.approvals.push({
-    approvalId: "pending", taskId: "old", actionSummary: "publish", impactDetails: "public",
-    riskLevel: "L2_EXTERNAL_WRITE", status: "pending", createdAt: 1,
-  });
-  assert.doesNotMatch(renderTaskPanel(s), /data-action="submitReassign"/);
-  assert.match(renderApprovalPanel(s), /data-action="approve"[^>]* disabled/);
+test("task cards and drawers escape identifiers, summaries, goals, timeline and editor drafts", () => {
+  const s = state({ ...task(payload), title: "title" + payload, summary: "summary" + payload, goal: "goal" + payload });
+  assertInert(renderTaskPanel(s), `data-task="${encoded}"`, `data-id="${encoded}"`,
+    `title="title${encoded}">title${encoded}`, `title="summary${encoded}">summary${encoded}`);
+  s.expandedTimelines = new Set([payload]);
+  assertInert(taskDetail(s, payload), "#" + encoded, "title" + encoded, "summary" + encoded,
+    "goal" + encoded, "started-" + encoded);
+  assertInert(taskDetail({ ...s, steerTaskId: payload, steerDraft: payload }, payload), encoded + "</textarea>");
+  assertInert(taskDetail({ ...s, reassignTaskId: payload, reassignNote: payload }, payload), encoded + "</textarea>");
+});
+
+test("drawer keeps unsafe evidence as inert labels and isolates valid external links", () => {
+  const card = task("one");
+  card.evidence = [
+    { kind: "link", label: "script" + payload, href: "javascript:alert(1)" },
+    { kind: "link", label: "data" + payload, href: "data:text/html,hello" },
+    { kind: "pr", label: "PR" + payload, href: "https://example.org/" + payload },
+  ];
+  const html = taskDetail(state(card));
+  assertInert(html, "script" + encoded, "data" + encoded, "PR" + encoded,
+    `href="https://example.org/${encoded}" target="_blank" rel="noopener noreferrer"`);
+  assert.equal(html.match(/<a\s/g)?.length, 1);
+});
+
+test("pending approval cards and drawers show risk, task links and enabled decisions", () => {
+  const s = state(task("one", "waiting_approval"));
+  for (const [riskLevel, label] of [
+    ["L2_EXTERNAL_WRITE", "L2 · 对外写入"], ["L3_HIGH_SENSITIVE", "L3 · 高敏感操作"],
+  ] as const) {
+    s.snapshot.approvals = [{ ...pending(), riskLevel }];
+    for (const html of [renderTaskPanel(s), taskDetail(s), renderPage(s, "approvals")]) {
+      assert.match(html, /data-action="approval" data-id="ap"/);
+    }
+    for (const html of approvalViews(s)) {
+      assert.ok(html.includes(label));
+      assert.match(html, /data-action="task" data-id="one"/);
+      assert.match(html, /data-action="approve" data-id="ap">/);
+      assert.match(html, /data-action="reject" data-id="ap">/);
+    }
+  }
+});
+
+test("approval cards and drawers escape pending inputs and read-only rejection history", () => {
+  const s = state({ ...task(payload, "waiting_approval"), title: "parent" + payload });
+  const item = { ...pending(), approvalId: payload, taskId: payload,
+    actionSummary: "action" + payload, impactDetails: "impact" + payload };
+  s.snapshot.approvals.push(item);
+  s.approvalReasons = new Map([[payload, payload]]);
+  assertInert(renderApprovalPanel(s), `data-approval="${encoded}"`);
+  for (const html of approvalViews(s, payload)) {
+    assertInert(html, "parent" + encoded, "action" + encoded, "impact" + encoded,
+      `data-id="${encoded}"`, `value="${encoded}"`);
+  }
+  s.snapshot.approvals = [{ ...item, status: "rejected", reason: "reason" + payload }];
+  assert.doesNotMatch(renderApprovalPanel(s), /data-approval=/);
+  assert.doesNotMatch(taskDetail(s, payload), /data-action="approval"/);
+  s.showResolvedApprovals = true;
+  for (const html of approvalViews(s, payload)) {
+    assertInert(html, "reason" + encoded);
+    assert.doesNotMatch(html, /data-action="(approve|reject)"|data-field="reason"/);
+  }
+});
+
+test("stale approvals disable decisions and lose their task shortcuts", () => {
+  for (const s of [state(), state(task("one", "running")), state(task("one", "cancelled")),
+    state({ ...task("one", "waiting_approval"), archived: true })]) {
+    s.snapshot.approvals.push(pending());
+    if (s.snapshot.tasks[0]?.archived) s.taskTab = "archived";
+    for (const html of [renderTaskPanel(s), taskDetail(s)]) {
+      assert.doesNotMatch(html, /data-action="approval"/);
+    }
+    for (const html of approvalViews(s)) {
+      assert.match(html, /data-field="reason"[^>]* disabled/);
+      assert.match(html, /data-action="approve"[^>]* disabled/);
+      assert.match(html, /data-action="reject"[^>]* disabled/);
+    }
+  }
+});
+
+test("archived tasks stay read-only even with stale editor selections", () => {
+  for (const status of ["running", "cancelled"] as const) {
+    const s = state({ ...task("one", status), archived: true });
+    s.taskTab = "archived";
+    s.live = false;
+    s.steerTaskId = s.reassignTaskId = "one";
+    for (const html of [renderTaskPanel(s), taskDetail(s)]) {
+      assert.match(html, /已归档/);
+      assert.doesNotMatch(html, /data-action="(advance|archive|stop|steer|reassign|submitSteer|submitReassign)"|data-field=/);
+    }
+  }
+  const done = state(task("one", "done"));
+  done.reassignTaskId = "one";
+  for (const html of [renderTaskPanel(done), taskDetail(done)]) {
+    assert.match(html, /data-action="archive"/);
+    assert.doesNotMatch(html, /data-action="(reassign|submitReassign)"/);
+  }
 });
