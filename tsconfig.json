@@ -4,6 +4,7 @@
     { "path": "packages/contracts" },
     { "path": "packages/bootstrap" },
     { "path": "packages/state-store" },
+    { "path": "packages/ingress-adapter" },
     { "path": "packages/web" },
     { "path": "packages/web-mvp" }
   ]
