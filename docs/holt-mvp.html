@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-nb4LFm2JzPHud6tfmynfigjDNrsuOD3f+FXlMvIfWms='; connect-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-C9tYm1Ac/SaMqbBC/c0hKyMxBftZRPS0nIMzrGgDCRk='; connect-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Holt · 工作台</title>
   <style>:root {
@@ -235,19 +235,13 @@ footer > .row button { font-size: 12px; padding: 4px 7px; border-radius: 99px; }
 Object.defineProperty(exports, "__esModule", { value: true });
 const api_client_js_1 = require("./api-client.js");
 const simulator_js_1 = require("./simulator.js");
+const workspace_js_1 = require("./workspace.js");
 const render_js_1 = require("./render.js");
 const live = /^https?:$/.test(location.protocol) && new URLSearchParams(location.search).get("mode") === "live";
 const simulator = live ? null : (0, simulator_js_1.createSimulatorClient)();
 const client = simulator ?? (0, api_client_js_1.createHttpMvpClient)();
-const reasons = new Map();
-const expanded = new Set();
-const state = {
-    live, conn: "connecting", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
-    snapshot: { messages: [], tasks: [], approvals: [] }, streamingText: "", sending: false, busy: false,
-    taskTab: "active", expandedTimelines: expanded, steerTaskId: null, steerMode: "steer", steerDraft: "",
-    reassignTaskId: null, reassignEngine: "", reassignNote: "", highlightTaskId: null, highlightApprovalId: null,
-    approvalReasons: reasons, showResolvedApprovals: false, chatDraft: "", errorBanner: null, toast: null,
-};
+const { state, reasons, expanded, receive, refresh, send, act, perform, failure } = (0, workspace_js_1.createWorkspace)(client, live, { render, stream, focusChat, notify });
+state.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 const app = document.getElementById("app");
 app.innerHTML = `<div id="top"></div><main><section id="chat"></section>
   <section id="tasks"></section><section id="approvals"></section></main>`;
@@ -287,46 +281,20 @@ function panel(id, html) {
         replacement.scrollTop = range[2];
     }
 }
-function upsert(items, value, key) {
-    const index = items.findIndex(item => item[key] === value[key]);
-    if (index < 0)
-        items.push(value);
-    else
-        items[index] = value;
+function stream(text) {
+    const element = document.getElementById("stream");
+    const log = element.parentElement;
+    const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
+    element.hidden = !text;
+    element.textContent = text;
+    previous.delete("chat");
+    if (bottom)
+        log.scrollTop = log.scrollHeight;
 }
-const streams = new Map();
-function receive(event) {
-    const { tasks, messages, approvals } = state.snapshot;
-    switch (event.type) {
-        case "chat.delta": {
-            streams.set(event.turnId, (streams.get(event.turnId) ?? "") + event.delta);
-            state.streamingText = [...streams.values()].join("\n");
-            const stream = document.getElementById("stream");
-            const log = stream.parentElement;
-            const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
-            stream.hidden = false;
-            stream.textContent = state.streamingText;
-            previous.delete("chat");
-            if (bottom)
-                log.scrollTop = log.scrollHeight;
-            return;
-        }
-        case "chat.settled":
-            streams.delete(event.turnId);
-            state.streamingText = [...streams.values()].join("\n");
-            upsert(messages, event.message, "messageId");
-            break;
-        case "task.updated":
-            upsert(tasks, event.task, "taskId");
-            break;
-        case "approval.resolved":
-        case "approval.requested":
-            upsert(approvals, event.approval, "approvalId");
-            if (event.type === "approval.resolved")
-                reasons.delete(event.approval.approvalId);
-            break;
-    }
-    render();
+function focusChat() {
+    const log = app.querySelector("#chat .scroll");
+    log.scrollTop = log.scrollHeight;
+    field("chatDraft")?.focus();
 }
 let toastTimer;
 function notify(text) {
@@ -334,63 +302,9 @@ function notify(text) {
     clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => { state.toast = null; render(); }, 2400);
 }
-function failure(error) {
-    state.errorBanner = error instanceof Error ? error.message : String(error);
-    render();
-}
-async function send() {
-    const text = state.chatDraft.trim();
-    if (!text || state.sending)
-        return;
-    const messageId = crypto.randomUUID();
-    state.snapshot.messages.push({ messageId, text, role: "user", createdAt: Date.now() });
-    state.sending = true;
-    state.chatDraft = "";
-    state.errorBanner = null;
-    render();
-    const log = app.querySelector("#chat .scroll");
-    log.scrollTop = log.scrollHeight;
-    field("chatDraft")?.focus();
-    try {
-        const response = await client.sendChat({ messageId, text });
-        if (response.taskId)
-            state.taskTab = "active";
-        if (live && state.conn !== "online")
-            await refresh();
-    }
-    catch (error) {
-        state.snapshot.messages = state.snapshot.messages.filter(m => m.messageId !== messageId);
-        if (!state.chatDraft)
-            state.chatDraft = text;
-        failure(error);
-    }
-    finally {
-        state.sending = false;
-        render();
-    }
-}
-async function perform(work, message) {
-    if (state.busy)
-        return;
-    state.busy = true;
-    state.errorBanner = null;
-    render();
-    try {
-        await work();
-        notify(message);
-        if (live && state.conn !== "online")
-            await refresh();
-    }
-    catch (error) {
-        failure(error);
-    }
-    finally {
-        state.busy = false;
-        render();
-    }
-}
 function draft(event) {
     const el = event.target;
+    previous.delete(el.closest("section").id);
     switch (el.dataset.field) {
         case "chatDraft":
             state.chatDraft = el.value;
@@ -435,7 +349,7 @@ function jump(kind, id) {
 }
 app.addEventListener("click", event => {
     const button = event.target.closest("button");
-    if (!button || button.disabled)
+    if (!button || button.disabled || !app.contains(button))
         return;
     const { action, id = "" } = button.dataset;
     let focus = "";
@@ -477,70 +391,32 @@ app.addEventListener("click", event => {
             state.steerMode = id === "followup" ? "followup" : "steer";
             focus = "steerDraft";
             break;
-        case "submitSteer":
-            void perform(async () => {
-                await client.steerTask(id, { text: state.steerDraft.trim(), mode: state.steerMode });
-                state.steerTaskId = null;
-                state.steerDraft = "";
-            }, "指令已发送");
-            return;
         case "reassign":
             state.reassignTaskId = state.reassignTaskId === id ? null : id;
             state.reassignEngine = "";
             state.reassignNote = "";
             focus = "reassignEngine";
             break;
+        case "submitSteer":
         case "submitReassign":
-            void perform(async () => {
-                await client.reassignTask(id, { engine: state.reassignEngine || undefined, note: state.reassignNote.trim() || undefined });
-                state.reassignTaskId = null;
-            }, "已重派");
-            return;
         case "stop":
-            void perform(() => client.stopTask(id), "已停止");
-            return;
         case "archive":
-            void perform(() => client.archiveTask(id), "已归档");
+        case "approve":
+        case "reject":
+            void act(action, id);
             return;
         case "advance":
             if (simulator)
                 void perform(() => simulator.advanceTask(id), "已推进一步");
-            return;
-        case "approve":
-        case "reject":
-            void perform(() => client.decideApproval(id, {
-                decision: action, reason: action === "reject" ? reasons.get(id)?.trim() || undefined : undefined,
-            }), action === "approve" ? "已批准本次操作" : "已拒绝");
             return;
     }
     render();
     if (focus)
         field(focus)?.focus();
 });
-// Replay events received while loading the initial or reconnect snapshot.
-let pending = null;
-async function refresh() {
-    if (pending)
-        return;
-    const events = [];
-    pending = events;
-    try {
-        state.snapshot = await client.getWorkspace();
-        streams.clear();
-        state.streamingText = "";
-    }
-    catch (error) {
-        failure(error);
-    }
-    finally {
-        pending = null;
-        events.forEach(receive);
-        render();
-    }
-}
 render();
 try {
-    client.subscribe(event => pending ? pending.push(event) : receive(event), conn => {
+    client.subscribe(receive, conn => {
         const reconnect = state.conn === "offline" && conn === "online";
         state.conn = conn;
         render();
@@ -569,15 +445,24 @@ function isString(value) {
 function optionalString(value) {
     return value === undefined || isString(value);
 }
+function isId(value) {
+    return isString(value) && !!value.trim() && !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(value);
+}
+function isPathId(value) {
+    return isId(value) && !/^(?:\.|\.\.)$/.test(value.trim()) && !/[/\\]|%[0-9a-f]{2}/i.test(value);
+}
+function unique(ids) {
+    return new Set(ids).size === ids.length;
+}
 function oneOf(value, ...choices) {
     return isString(value) && choices.includes(value);
 }
 function isMessage(v) {
-    return isRecord(v) && isString(v.messageId) && oneOf(v.role, "user", "router")
-        && isString(v.text) && Number.isFinite(v.createdAt) && optionalString(v.spawnedTaskId);
+    return isRecord(v) && isId(v.messageId) && oneOf(v.role, "user", "router")
+        && isString(v.text) && Number.isFinite(v.createdAt) && (v.spawnedTaskId === undefined || isPathId(v.spawnedTaskId));
 }
 function isTask(v) {
-    return isRecord(v) && isString(v.taskId) && isString(v.title) && isString(v.goal)
+    return isRecord(v) && isPathId(v.taskId) && isString(v.title) && isString(v.goal)
         && oneOf(v.engine, "pi", "codex", "agy")
         && oneOf(v.status, "queued", "running", "waiting_approval", "waiting_review", "done", "failed", "cancelled")
         && isString(v.summary) && typeof v.archived === "boolean"
@@ -586,7 +471,7 @@ function isTask(v) {
         && Array.isArray(v.timeline) && v.timeline.every(item => isRecord(item) && Number.isFinite(item.at) && isString(item.text));
 }
 function isApproval(v) {
-    return isRecord(v) && isString(v.approvalId) && isString(v.taskId)
+    return isRecord(v) && isPathId(v.approvalId) && isPathId(v.taskId)
         && oneOf(v.riskLevel, "L0_READ", "L1_LOCAL_REVERSIBLE", "L2_EXTERNAL_WRITE", "L3_HIGH_SENSITIVE")
         && isString(v.actionSummary) && isString(v.impactDetails)
         && oneOf(v.status, "pending", "approved", "rejected") && optionalString(v.reason)
@@ -595,32 +480,35 @@ function isApproval(v) {
 function isWorkspaceSnapshot(v) {
     return isRecord(v) && Array.isArray(v.messages) && v.messages.every(isMessage)
         && Array.isArray(v.tasks) && v.tasks.every(isTask)
-        && Array.isArray(v.approvals) && v.approvals.every(isApproval);
+        && Array.isArray(v.approvals) && v.approvals.every(isApproval)
+        && unique(v.messages.map(m => m.messageId)) && unique(v.tasks.map(t => t.taskId))
+        && unique(v.approvals.map(a => a.approvalId));
 }
 function isChatResponse(v) {
-    return isRecord(v) && v.accepted === true && isString(v.turnId)
-        && oneOf(v.action, "quick_reply", "spawn_task")
-        && optionalString(v.replyText) && optionalString(v.taskId);
+    return isRecord(v) && v.accepted === true && isId(v.turnId) && optionalString(v.replyText)
+        && ((v.action === "quick_reply" && v.taskId === undefined)
+            || (v.action === "spawn_task" && isPathId(v.taskId)));
 }
 function isMvpEvent(v) {
     if (!isRecord(v) || !Number.isFinite(v.timestamp))
         return false;
     switch (v.type) {
         case "chat.delta":
-            return isString(v.turnId) && isString(v.delta);
+            return isId(v.turnId) && isString(v.delta);
         case "chat.settled":
-            return isString(v.turnId) && isMessage(v.message);
+            return isId(v.turnId) && isMessage(v.message);
         case "task.updated":
             return isTask(v.task);
         case "approval.requested":
+            return isApproval(v.approval) && v.approval.status === "pending";
         case "approval.resolved":
-            return isApproval(v.approval);
+            return isApproval(v.approval) && v.approval.status !== "pending";
         default:
             return false;
     }
 }
 function encodeId(id) {
-    if (!id.trim() || id === "." || id === ".." || /[/\\\x00]/.test(id)) {
+    if (!isPathId(id)) {
         throw new Error("无效的路径标识符");
     }
     return encodeURIComponent(id);
@@ -695,7 +583,9 @@ function createHttpMvpClient(options = {}) {
             const offline = () => onConn("offline");
             function receive(event) {
                 const { data, lastEventId } = event;
-                if (lastEventId && seen.has(lastEventId))
+                // EventSource inherits the last ID when a subsequent event omits its id field.
+                const key = lastEventId && JSON.stringify([lastEventId, data]);
+                if (key && seen.has(key))
                     return;
                 let value;
                 try {
@@ -704,10 +594,10 @@ function createHttpMvpClient(options = {}) {
                 catch {
                     return;
                 }
-                if (!isMvpEvent(value))
+                if (!isMvpEvent(value) || (event.type !== "message" && event.type !== value.type))
                     return;
-                if (lastEventId) {
-                    seen.add(lastEventId);
+                if (key) {
+                    seen.add(key);
                     if (seen.size > 512)
                         seen.delete(seen.values().next().value);
                 }
@@ -734,6 +624,7 @@ function createHttpMvpClient(options = {}) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createSimulatorClient = createSimulatorClient;
+const model_js_1 = require("./model.js");
 function seed(at) {
     function card(taskId, title, engine, status, first, summary, evidence = []) {
         const createdAt = at - 60_000;
@@ -800,6 +691,8 @@ function createSimulatorClient(options = {}) {
         const task = state.tasks.find(t => t.taskId === id);
         if (!task)
             throw new Error("任务不存在: " + id);
+        if (task.archived)
+            throw new Error("任务已归档: " + id);
         if (!allowed.includes(task.status)) {
             throw new Error("任务 " + id + " 当前状态为 " + task.status + "，需要 " + allowed.join(" / "));
         }
@@ -811,9 +704,9 @@ function createSimulatorClient(options = {}) {
         task.timeline.push({ at: timestamp, text: summary });
         emit({ type: "task.updated", task, timestamp });
     }
-    function notice(text, timestamp, turnId = crypto.randomUUID(), spawnedTaskId) {
+    function notice(text, timestamp, turnId = (0, model_js_1.newId)(), spawnedTaskId) {
         const message = {
-            messageId: crypto.randomUUID(), role: "router", text: text.replace(/\s+/g, " "), createdAt: timestamp,
+            messageId: (0, model_js_1.newId)(), role: "router", text: text.replace(/\s+/g, " "), createdAt: timestamp,
         };
         if (spawnedTaskId)
             message.spawnedTaskId = spawnedTaskId;
@@ -848,11 +741,14 @@ function createSimulatorClient(options = {}) {
             const previous = responses.get(messageId);
             if (previous)
                 return structuredClone(previous);
+            if (!messageId.trim() || state.messages.some(m => m.messageId === messageId)) {
+                throw new Error("消息标识符无效或已存在");
+            }
             text = text.trim();
             if (!text)
                 throw new Error("消息不能为空");
             const timestamp = now();
-            const turnId = crypto.randomUUID();
+            const turnId = (0, model_js_1.newId)();
             state.messages.push({ messageId, role: "user", text, createdAt: timestamp });
             const reply = quickReply(text);
             if (reply) {
@@ -862,7 +758,7 @@ function createSimulatorClient(options = {}) {
                 notice(reply, timestamp, turnId);
                 return structuredClone(response);
             }
-            const taskId = "t-" + crypto.randomUUID();
+            const taskId = "t-" + (0, model_js_1.newId)();
             const engine = route(text);
             const task = {
                 taskId, title: text.slice(0, 48), goal: text, engine, status: "running",
@@ -928,12 +824,12 @@ function createSimulatorClient(options = {}) {
             const task = requireTask(taskId, "running");
             const at = now();
             const riskLevel = risk(task.goal);
-            if (!riskLevel || state.approvals.some(a => a.taskId === taskId && a.status === "approved")) {
+            if (!riskLevel) {
                 return finish(task, at);
             }
             task.status = "waiting_approval";
             const approval = {
-                approvalId: "ap-" + crypto.randomUUID(), taskId, riskLevel, actionSummary: task.goal,
+                approvalId: "ap-" + (0, model_js_1.newId)(), taskId, riskLevel, actionSummary: task.goal,
                 impactDetails: riskLevel === "L3_HIGH_SENSITIVE"
                     ? "可能造成数据丢失、生产服务中断或资金支出，请确认操作范围。"
                     : "将写入外部系统，变更可能对其他人可见。",
@@ -957,6 +853,315 @@ function createSimulatorClient(options = {}) {
 //# sourceMappingURL=simulator.js.map
 
 },
+"./model.js": function(require, module, exports) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.canStop = canStop;
+exports.canReassign = canReassign;
+exports.canDecide = canDecide;
+exports.newId = newId;
+function canStop(task) {
+    return !task.archived && ["queued", "running", "waiting_approval"].includes(task.status);
+}
+function canReassign(task) {
+    return canStop(task) || (!task.archived && (task.status === "cancelled" || task.status === "failed"));
+}
+function canDecide(snapshot, item) {
+    return item.status === "pending" && snapshot.tasks.some(task => task.taskId === item.taskId && !task.archived && task.status === "waiting_approval");
+}
+// Non-secure HTTP previews expose getRandomValues but may lack randomUUID.
+function newId() {
+    if (crypto.randomUUID)
+        return crypto.randomUUID();
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    return Array.from(bytes, (byte, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + byte.toString(16).padStart(2, "0")).join("");
+}
+//# sourceMappingURL=model.js.map
+
+},
+"./workspace.js": function(require, module, exports) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.createWorkspace = createWorkspace;
+const model_js_1 = require("./model.js");
+function upsert(items, value, key) {
+    const index = items.findIndex(item => item[key] === value[key]);
+    if (index < 0)
+        items.push(value);
+    else
+        items[index] = value;
+}
+function createWorkspace(client, live, view) {
+    const reasons = new Map();
+    const expanded = new Set();
+    const state = {
+        live, conn: "connecting", theme: "light",
+        snapshot: { messages: [], tasks: [], approvals: [] }, streamingText: "", sending: false, busy: false, syncing: false,
+        taskTab: "active", expandedTimelines: expanded, steerTaskId: null, steerMode: "steer", steerDraft: "",
+        reassignTaskId: null, reassignEngine: "", reassignNote: "", highlightTaskId: null, highlightApprovalId: null,
+        approvalReasons: reasons, showResolvedApprovals: false, chatDraft: "", errorBanner: null, toast: null,
+    };
+    function failure(error) {
+        state.errorBanner = error instanceof Error ? error.message : String(error);
+        view.render();
+    }
+    function resetEditors(id) {
+        if (state.steerTaskId === id) {
+            state.steerTaskId = null;
+            state.steerMode = "steer";
+            state.steerDraft = "";
+        }
+        if (state.reassignTaskId === id) {
+            state.reassignTaskId = null;
+            state.reassignEngine = "";
+            state.reassignNote = "";
+        }
+    }
+    const task = (id) => state.snapshot.tasks.find(t => t.taskId === id);
+    const approval = (id) => state.snapshot.approvals.find(a => a.approvalId === id);
+    function mergeTask(old, next) {
+        if (!old)
+            return next;
+        if (old.updatedAt > next.updatedAt || (old.archived && !next.archived))
+            return old;
+        if (live && old.updatedAt === next.updatedAt && old.status === "cancelled" && (0, model_js_1.canStop)(next))
+            return old;
+        if (old.status !== next.status || old.engine !== next.engine)
+            resetEditors(next.taskId);
+        return next;
+    }
+    function reconcileDrafts() {
+        for (const id of reasons.keys()) {
+            const item = approval(id);
+            if (!item || !(0, model_js_1.canDecide)(state.snapshot, item))
+                reasons.delete(id);
+        }
+        for (const id of [state.steerTaskId, state.reassignTaskId]) {
+            if (!id)
+                continue;
+            const current = task(id);
+            if (!current || !(0, model_js_1.canReassign)(current) || (state.steerTaskId === id && current.status !== "running")) {
+                resetEditors(id);
+            }
+        }
+    }
+    const streams = new Map();
+    const settled = new Set();
+    let pending = null;
+    function receive(event) {
+        if (pending) {
+            pending.push(event);
+            return;
+        }
+        const { tasks, messages, approvals } = state.snapshot;
+        switch (event.type) {
+            case "chat.delta":
+                if (settled.has(event.turnId))
+                    return;
+                streams.set(event.turnId, (streams.get(event.turnId) ?? "") + event.delta);
+                state.streamingText = [...streams.values()].join("\n");
+                view.stream(state.streamingText);
+                return;
+            case "chat.settled":
+                if (settled.has(event.turnId))
+                    return;
+                settled.add(event.turnId);
+                streams.delete(event.turnId);
+                state.streamingText = [...streams.values()].join("\n");
+                upsert(messages, event.message, "messageId");
+                break;
+            case "task.updated": {
+                const next = event.task;
+                upsert(tasks, mergeTask(task(next.taskId), next), "taskId");
+                break;
+            }
+            case "approval.requested":
+            case "approval.resolved": {
+                const old = approval(event.approval.approvalId);
+                if (old && old.status !== "pending" && event.type === "approval.requested")
+                    return;
+                upsert(approvals, event.approval, "approvalId");
+                break;
+            }
+        }
+        reconcileDrafts();
+        view.render();
+    }
+    // A GET can start before a POST and finish afterwards. Keep local echoes until confirmed.
+    const local = new Map();
+    let retry;
+    let refreshAgain = false;
+    async function refresh() {
+        if (pending) {
+            refreshAgain = true;
+            return;
+        }
+        do {
+            refreshAgain = false;
+            pending = [];
+            state.syncing = true;
+            view.render();
+            try {
+                const snapshot = await client.getWorkspace();
+                for (const message of snapshot.messages)
+                    local.delete(message.messageId);
+                snapshot.messages.push(...local.values());
+                // The GET may predate a completed mutation, even when it arrives later.
+                const tasks = new Map(state.snapshot.tasks.map(t => [t.taskId, t]));
+                snapshot.tasks = snapshot.tasks.map(t => mergeTask(tasks.get(t.taskId), t));
+                const approvals = new Map(state.snapshot.approvals.map(a => [a.approvalId, a]));
+                snapshot.approvals = snapshot.approvals.map(item => {
+                    const old = approvals.get(item.approvalId);
+                    return old && old.status !== "pending" && item.status === "pending" ? old : item;
+                });
+                state.snapshot = snapshot;
+                streams.clear();
+                state.streamingText = "";
+                reconcileDrafts();
+            }
+            catch (error) {
+                failure(error);
+            }
+            finally {
+                const events = pending;
+                pending = null;
+                events.forEach(receive);
+                state.syncing = false;
+                view.render();
+            }
+        } while (refreshAgain);
+    }
+    async function send() {
+        const text = state.chatDraft.trim();
+        if (!text || state.sending)
+            return;
+        state.sending = true;
+        state.errorBanner = null;
+        let message;
+        try {
+            message = retry?.text === text ? retry : { messageId: (0, model_js_1.newId)(), role: "user", text, createdAt: Date.now() };
+            const { messageId } = message;
+            const isRetry = message === retry;
+            if (!state.snapshot.messages.some(m => m.messageId === messageId)) {
+                if (live)
+                    local.set(messageId, message);
+                state.snapshot.messages.push(message);
+            }
+            state.chatDraft = "";
+            view.render();
+            view.focusChat();
+            const response = await client.sendChat({ messageId, text });
+            retry = undefined;
+            if (response.taskId)
+                state.taskTab = "active";
+            if (live && (isRetry || state.conn !== "online"))
+                await refresh();
+        }
+        catch (error) {
+            if (message && (!live || local.delete(message.messageId))) {
+                retry = message;
+                state.snapshot.messages = state.snapshot.messages.filter(m => m !== message);
+                if (!state.chatDraft)
+                    state.chatDraft = text;
+            }
+            failure(error);
+        }
+        finally {
+            state.sending = false;
+            view.render();
+        }
+    }
+    async function perform(work, message) {
+        if (state.busy || state.syncing)
+            return;
+        state.busy = true;
+        state.errorBanner = null;
+        view.render();
+        try {
+            await work();
+            view.notify(message);
+            if (live && state.conn !== "online")
+                await refresh();
+        }
+        catch (error) {
+            failure(error);
+        }
+        finally {
+            state.busy = false;
+            view.render();
+        }
+    }
+    async function act(action, id) {
+        if (state.busy || state.syncing)
+            return;
+        if (action === "approve" || action === "reject") {
+            const item = approval(id);
+            if (!item || !(0, model_js_1.canDecide)(state.snapshot, item))
+                return;
+            const reason = action === "reject" ? reasons.get(id)?.trim() || undefined : undefined;
+            return perform(async () => {
+                await client.decideApproval(id, { decision: action, reason });
+                reasons.delete(id);
+                // A successful POST can precede its SSE acknowledgement.
+                const current = approval(id);
+                if (current?.status === "pending") {
+                    current.status = action === "approve" ? "approved" : "rejected";
+                    current.reason = reason;
+                }
+            }, action === "approve" ? "已批准本次操作" : "已拒绝");
+        }
+        const current = task(id);
+        if (!current || current.archived)
+            return;
+        switch (action) {
+            case "submitSteer": {
+                if (state.steerTaskId !== id || current.status !== "running")
+                    return;
+                const text = state.steerDraft.trim();
+                if (!text)
+                    return failure("指令不能为空");
+                return perform(async () => {
+                    await client.steerTask(id, { text, mode: state.steerMode });
+                    resetEditors(id);
+                }, "指令已发送");
+            }
+            case "submitReassign":
+                if (state.reassignTaskId !== id || !(0, model_js_1.canReassign)(current))
+                    return;
+                return perform(async () => {
+                    await client.reassignTask(id, { engine: state.reassignEngine || undefined, note: state.reassignNote.trim() || undefined });
+                    resetEditors(id);
+                }, "已重派");
+            case "stop":
+                if (!(0, model_js_1.canStop)(current))
+                    return;
+                return perform(async () => {
+                    await client.stopTask(id);
+                    resetEditors(id);
+                    const latest = task(id);
+                    if (latest && (0, model_js_1.canStop)(latest))
+                        latest.status = "cancelled";
+                    reconcileDrafts();
+                }, "已停止");
+            case "archive":
+                if ((0, model_js_1.canStop)(current))
+                    return;
+                return perform(async () => {
+                    await client.archiveTask(id);
+                    resetEditors(id);
+                    const latest = task(id);
+                    if (latest && !(0, model_js_1.canStop)(latest))
+                        latest.archived = true;
+                }, "已归档");
+        }
+    }
+    return { state, reasons, expanded, receive, refresh, send, act, perform, failure };
+}
+//# sourceMappingURL=workspace.js.map
+
+},
 "./render.js": function(require, module, exports) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -967,6 +1172,7 @@ exports.renderTopBar = renderTopBar;
 exports.renderChatPanel = renderChatPanel;
 exports.renderTaskPanel = renderTaskPanel;
 exports.renderApprovalPanel = renderApprovalPanel;
+const model_js_1 = require("./model.js");
 function esc(value) {
     return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
         .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -986,12 +1192,12 @@ function sortTasksForTriage(tasks) {
         || b.updatedAt - a.updatedAt || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0));
 }
 function button(action, label, id = "", style = "", disabled = false) {
-    return `<button data-action="${action}" data-id="${esc(id)}" class="${style}"${disabled ? " disabled" : ""}>${esc(label)}</button>`;
+    return `<button data-action="${esc(action)}" data-id="${esc(id)}" class="${esc(style)}"${disabled ? " disabled" : ""}>${esc(label)}</button>`;
 }
 function renderTopBar(s) {
     const connection = { online: "在线", connecting: "连接中", offline: "离线" };
     return `<header><b class="logo">H</b><strong>Holt</strong><span>工作台</span>
-    <span class="push ${s.conn}">● ${s.live ? "实时" : "本地模拟"} · ${connection[s.conn]}</span>
+    <span class="push ${esc(s.conn)}">● ${s.live ? "实时" : "本地模拟"} · ${esc(connection[s.conn])}</span>
     ${button("theme", s.theme === "light" ? "☾ 深色" : "☀ 浅色")}</header>
     ${s.errorBanner ? `<aside role="alert">${esc(s.errorBanner)} ${button("dismiss", "关闭")}</aside>` : ""}
     ${s.toast ? `<aside role="status">${esc(s.toast)}</aside>` : ""}`;
@@ -999,7 +1205,7 @@ function renderTopBar(s) {
 function renderChatPanel(s) {
     return `<h2>Holt <small>对话</small></h2>
     <div class="scroll" role="log">${s.snapshot.messages.map(m => `
-      <div class="message ${m.role}"><small>${m.role === "user" ? "你" : "Holt"}</small>
+      <div class="message ${esc(m.role)}"><small>${m.role === "user" ? "你" : "Holt"}</small>
         <p>${esc(m.text)}</p>${m.spawnedTaskId ? button("task", "查看任务 →", m.spawnedTaskId, "link") : ""}
       </div>`).join("")}<p id="stream" ${s.streamingText ? "" : "hidden"}>${esc(s.streamingText)}</p></div>
     <footer><div class="row">
@@ -1007,7 +1213,8 @@ function renderChatPanel(s) {
       ${button("prompt", "代码任务", "帮我为导出接口补充测试")}
       ${button("prompt", "高风险任务", "模拟删除生产数据库中的过期记录")}
     </div>
-    <div class="composer"><textarea data-field="chatDraft" aria-label="消息" placeholder="向 Holt 提问或交代任务…" rows="3">${esc(s.chatDraft)}</textarea>
+    <div class="composer"><textarea data-field="chatDraft" aria-label="消息" placeholder="向 Holt 提问或交代任务…" rows="3">
+${esc(s.chatDraft)}</textarea>
     <div class="row"><small>Shift + Enter 换行</small>
       ${button("send", s.sending ? "发送中…" : "发送 ↑", "", "primary push", s.sending)}
     </div></div></footer>`;
@@ -1016,14 +1223,14 @@ function taskCard(s, task) {
     const { taskId: id, status } = task;
     const open = s.expandedTimelines.has(id);
     const approval = s.snapshot.approvals.find(a => a.taskId === id && a.status === "pending");
-    const running = status === "running";
-    const stoppable = running || status === "queued" || status === "waiting_approval";
-    const retry = status === "failed" || status === "cancelled";
-    const action = (key, text, style = "") => button(key, text, id, style, s.busy);
+    const running = !task.archived && status === "running";
+    const stoppable = (0, model_js_1.canStop)(task);
+    const busy = s.busy || s.syncing;
+    const action = (key, text, style = "") => button(key, text, id, style, busy);
     const steer = running && s.steerTaskId === id;
-    const reassign = (stoppable || retry) && s.reassignTaskId === id;
+    const reassign = (0, model_js_1.canReassign)(task) && s.reassignTaskId === id;
     return `<article data-task="${esc(id)}" class="${s.highlightTaskId === id ? "highlight" : ""}">
-    <div class="row"><span class="pill ${status}">${labels[status]}</span><code>${esc(task.engine)}</code>
+    <div class="row"><span class="pill ${esc(status)}">${esc(labels[status])}</span><code>${esc(task.engine)}</code>
       ${approval ? button("approval", "前往审批 →", approval.approvalId, "push link") : ""}
     </div>
     <h3>${esc(task.title)}</h3><p class="summary" title="${esc(task.summary)}">${esc(task.summary)}</p>
@@ -1037,20 +1244,22 @@ function taskCard(s, task) {
       ${task.archived ? "" : `
         ${running ? action("steer", "插话") : ""}
         ${stoppable ? action("stop", "停止", "danger") : ""}
-        ${stoppable || retry ? action("reassign", "退回重派") : ""}
+        ${(0, model_js_1.canReassign)(task) ? action("reassign", "退回重派") : ""}
         ${!stoppable ? action("archive", "验收归档", "primary") : ""}
         ${running && !s.live ? action("advance", "推进下一步", "link") : ""}`}
     </div>
     ${steer ? `<div class="editor">
-      <div class="row">${button("mode", "立即改向", "steer", s.steerMode === "steer" ? "selected" : "")}
-      ${button("mode", "排下一步", "followup", s.steerMode === "followup" ? "selected" : "")}</div>
-      <textarea data-field="steerDraft" aria-label="插话指令" placeholder="仅发送给此任务">${esc(s.steerDraft)}</textarea>
+      <div class="row">${button("mode", "立即改向", "steer", s.steerMode === "steer" ? "selected" : "", busy)}
+      ${button("mode", "排下一步", "followup", s.steerMode === "followup" ? "selected" : "", busy)}</div>
+      <textarea data-field="steerDraft" data-id="${esc(id)}"${busy ? " disabled" : ""} aria-label="插话指令" placeholder="仅发送给此任务">
+${esc(s.steerDraft)}</textarea>
       ${action("submitSteer", "发送指令", "primary")} ${action("steer", "取消")}</div>` : ""}
     ${reassign ? `<div class="editor">
-      <select data-field="reassignEngine" aria-label="执行引擎">
+      <select data-field="reassignEngine" data-id="${esc(id)}"${busy ? " disabled" : ""} aria-label="执行引擎">
         ${["", "codex", "agy", "pi"].map(e => `<option value="${e}"${e === s.reassignEngine ? " selected" : ""}>${e || "自动选择引擎"}</option>`).join("")}
       </select>
-      <textarea data-field="reassignNote" aria-label="重派备注" placeholder="重派备注（可选）">${esc(s.reassignNote)}</textarea>
+      <textarea data-field="reassignNote" data-id="${esc(id)}"${busy ? " disabled" : ""} aria-label="重派备注" placeholder="重派备注（可选）">
+${esc(s.reassignNote)}</textarea>
       ${action("submitReassign", "确认重派", "primary")} ${action("reassign", "取消")}</div>` : ""}
     ${open ? `<ol>${task.timeline.map(entry => `<li><time>${new Date(entry.at).toLocaleTimeString("zh-CN")}</time> ${esc(entry.text)}</li>`).join("")}</ol>` : ""}
   </article>`;
@@ -1073,14 +1282,15 @@ function renderApprovalPanel(s) {
     return `<h2>审批台 <small class="pill ${pending.length ? "waiting_approval" : ""}">${pending.length} 待处理</small></h2>
     <div class="scroll">${pending.map(a => {
         const id = a.approvalId;
+        const disabled = s.busy || s.syncing || !(0, model_js_1.canDecide)(s.snapshot, a);
         const high = a.riskLevel.startsWith("L3");
         return `<article data-approval="${esc(id)}" class="risk ${high ? "high" : ""} ${s.highlightApprovalId === id ? "highlight" : ""}">
         <div class="row"><span class="pill ${high ? "failed" : "waiting_approval"}">${esc(a.riskLevel.slice(0, 2))} · ${high ? "高风险" : "需确认"}</span>
         ${button("task", "查看任务 →", a.taskId, "push link")}</div>
         <h3>${esc(a.actionSummary)}</h3><p>${esc(a.impactDetails)}</p>
-        <input data-field="reason" data-id="${esc(id)}" aria-label="拒绝原因" placeholder="拒绝原因（可选）" value="${esc(s.approvalReasons.get(id) ?? "")}">
-        <div class="row">${button("approve", "批准本次", id, "primary", s.busy)}
-        ${button("reject", "拒绝", id, "danger", s.busy)}</div>
+        <input data-field="reason"${disabled ? " disabled" : ""} data-id="${esc(id)}" aria-label="拒绝原因" placeholder="拒绝原因（可选）" value="${esc(s.approvalReasons.get(id) ?? "")}">
+        <div class="row">${button("approve", "批准本次", id, "primary", disabled)}
+        ${button("reject", "拒绝", id, "danger", disabled)}</div>
       </article>`;
     }).join("") || '<p class="empty">暂无待处理审批</p>'}
     <button class="plain" data-action="history" aria-expanded="${s.showResolvedApprovals}">${s.showResolvedApprovals ? "▾" : "▸"} 审批记录 · ${history.length}</button>

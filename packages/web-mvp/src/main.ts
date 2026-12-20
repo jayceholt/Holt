@@ -1,20 +1,14 @@
 import { createHttpMvpClient } from "./api-client.js";
 import { createSimulatorClient } from "./simulator.js";
-import type { MvpEvent } from "./model.js";
+import { createWorkspace } from "./workspace.js";
 import { renderApprovalPanel, renderChatPanel, renderTaskPanel, renderTopBar, type UiState } from "./render.js";
 
 const live = /^https?:$/.test(location.protocol) && new URLSearchParams(location.search).get("mode") === "live";
 const simulator = live ? null : createSimulatorClient();
 const client = simulator ?? createHttpMvpClient();
-const reasons = new Map<string, string>();
-const expanded = new Set<string>();
-const state: UiState = {
-  live, conn: "connecting", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
-  snapshot: { messages: [], tasks: [], approvals: [] }, streamingText: "", sending: false, busy: false,
-  taskTab: "active", expandedTimelines: expanded, steerTaskId: null, steerMode: "steer", steerDraft: "",
-  reassignTaskId: null, reassignEngine: "", reassignNote: "", highlightTaskId: null, highlightApprovalId: null,
-  approvalReasons: reasons, showResolvedApprovals: false, chatDraft: "", errorBanner: null, toast: null,
-};
+const { state, reasons, expanded, receive, refresh, send, act, perform, failure } =
+  createWorkspace(client, live, { render, stream, focusChat, notify });
+state.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 
 const app = document.getElementById("app")!;
 app.innerHTML = `<div id="top"></div><main><section id="chat"></section>
@@ -59,43 +53,20 @@ function panel(id: string, html: string) {
   }
 }
 
-function upsert<T>(items: T[], value: T, key: keyof T) {
-  const index = items.findIndex(item => item[key] === value[key]);
-  if (index < 0) items.push(value);
-  else items[index] = value;
+function stream(text: string) {
+  const element = document.getElementById("stream")!;
+  const log = element.parentElement!;
+  const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
+  element.hidden = !text;
+  element.textContent = text;
+  previous.delete("chat");
+  if (bottom) log.scrollTop = log.scrollHeight;
 }
 
-const streams = new Map<string, string>();
-function receive(event: MvpEvent) {
-  const { tasks, messages, approvals } = state.snapshot;
-  switch (event.type) {
-    case "chat.delta": {
-      streams.set(event.turnId, (streams.get(event.turnId) ?? "") + event.delta);
-      state.streamingText = [...streams.values()].join("\n");
-      const stream = document.getElementById("stream")!;
-      const log = stream.parentElement!;
-      const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
-      stream.hidden = false;
-      stream.textContent = state.streamingText;
-      previous.delete("chat");
-      if (bottom) log.scrollTop = log.scrollHeight;
-      return;
-    }
-    case "chat.settled":
-      streams.delete(event.turnId);
-      state.streamingText = [...streams.values()].join("\n");
-      upsert(messages, event.message, "messageId");
-      break;
-    case "task.updated":
-      upsert(tasks, event.task, "taskId");
-      break;
-    case "approval.resolved":
-    case "approval.requested":
-      upsert(approvals, event.approval, "approvalId");
-      if (event.type === "approval.resolved") reasons.delete(event.approval.approvalId);
-      break;
-  }
-  render();
+function focusChat() {
+  const log = app.querySelector("#chat .scroll")!;
+  log.scrollTop = log.scrollHeight;
+  field("chatDraft")?.focus();
 }
 
 let toastTimer: number;
@@ -105,56 +76,9 @@ function notify(text: string) {
   toastTimer = window.setTimeout(() => { state.toast = null; render(); }, 2400);
 }
 
-function failure(error: unknown) {
-  state.errorBanner = error instanceof Error ? error.message : String(error);
-  render();
-}
-
-async function send() {
-  const text = state.chatDraft.trim();
-  if (!text || state.sending) return;
-  const messageId = crypto.randomUUID();
-  state.snapshot.messages.push({ messageId, text, role: "user", createdAt: Date.now() });
-  state.sending = true;
-  state.chatDraft = "";
-  state.errorBanner = null;
-  render();
-  const log = app.querySelector("#chat .scroll")!;
-  log.scrollTop = log.scrollHeight;
-  field("chatDraft")?.focus();
-  try {
-    const response = await client.sendChat({ messageId, text });
-    if (response.taskId) state.taskTab = "active";
-    if (live && state.conn !== "online") await refresh();
-  } catch (error) {
-    state.snapshot.messages = state.snapshot.messages.filter(m => m.messageId !== messageId);
-    if (!state.chatDraft) state.chatDraft = text;
-    failure(error);
-  } finally {
-    state.sending = false;
-    render();
-  }
-}
-
-async function perform(work: () => Promise<void>, message: string) {
-  if (state.busy) return;
-  state.busy = true;
-  state.errorBanner = null;
-  render();
-  try {
-    await work();
-    notify(message);
-    if (live && state.conn !== "online") await refresh();
-  } catch (error) {
-    failure(error);
-  } finally {
-    state.busy = false;
-    render();
-  }
-}
-
 function draft(event: Event) {
   const el = event.target as Field;
+  previous.delete(el.closest("section")!.id);
   switch (el.dataset.field) {
     case "chatDraft": state.chatDraft = el.value; break;
     case "steerDraft": state.steerDraft = el.value; break;
@@ -191,7 +115,7 @@ function jump(kind: "task" | "approval", id: string) {
 
 app.addEventListener("click", event => {
   const button = (event.target as Element).closest("button");
-  if (!button || button.disabled) return;
+  if (!button || button.disabled || !app.contains(button)) return;
   const { action, id = "" } = button.dataset;
   let focus = "";
   switch (action) {
@@ -212,60 +136,26 @@ app.addEventListener("click", event => {
       focus = "steerDraft";
       break;
     case "mode": state.steerMode = id === "followup" ? "followup" : "steer"; focus = "steerDraft"; break;
-    case "submitSteer":
-      void perform(async () => {
-        await client.steerTask(id, { text: state.steerDraft.trim(), mode: state.steerMode });
-        state.steerTaskId = null;
-        state.steerDraft = "";
-      }, "指令已发送");
-      return;
     case "reassign":
       state.reassignTaskId = state.reassignTaskId === id ? null : id;
       state.reassignEngine = "";
       state.reassignNote = "";
       focus = "reassignEngine";
       break;
-    case "submitReassign":
-      void perform(async () => {
-        await client.reassignTask(id, { engine: state.reassignEngine || undefined, note: state.reassignNote.trim() || undefined });
-        state.reassignTaskId = null;
-      }, "已重派");
+    case "submitSteer": case "submitReassign": case "stop": case "archive": case "approve": case "reject":
+      void act(action, id);
       return;
-    case "stop": void perform(() => client.stopTask(id), "已停止"); return;
-    case "archive": void perform(() => client.archiveTask(id), "已归档"); return;
-    case "advance": if (simulator) void perform(() => simulator.advanceTask(id), "已推进一步"); return;
-    case "approve": case "reject":
-      void perform(() => client.decideApproval(id, {
-        decision: action, reason: action === "reject" ? reasons.get(id)?.trim() || undefined : undefined,
-      }), action === "approve" ? "已批准本次操作" : "已拒绝");
+    case "advance":
+      if (simulator) void perform(() => simulator.advanceTask(id), "已推进一步");
       return;
   }
   render();
   if (focus) field(focus)?.focus();
 });
 
-// Replay events received while loading the initial or reconnect snapshot.
-let pending: MvpEvent[] | null = null;
-async function refresh() {
-  if (pending) return;
-  const events: MvpEvent[] = [];
-  pending = events;
-  try {
-    state.snapshot = await client.getWorkspace();
-    streams.clear();
-    state.streamingText = "";
-  } catch (error) {
-    failure(error);
-  } finally {
-    pending = null;
-    events.forEach(receive);
-    render();
-  }
-}
-
 render();
 try {
-  client.subscribe(event => pending ? pending.push(event) : receive(event), conn => {
+  client.subscribe(receive, conn => {
     const reconnect = state.conn === "offline" && conn === "online";
     state.conn = conn;
     render();

@@ -63,7 +63,8 @@ const styles = await readFile(new URL("./style.css", import.meta.url), "utf8");
 const html = template
   .replace("__DIGEST__", digest)
   .replace("/* STYLES */", () => styles)
-  .replace("/* SCRIPT */", () => script);
+  .replace("/* SCRIPT */", () => script)
+  .replace(/\r\n?/g, "\n");
 
 await writeFile(new URL("index.html", dist), html);
 if (process.argv.includes("--export")) {

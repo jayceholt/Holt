@@ -54,7 +54,7 @@ test("HTTP routes, payloads, same-origin settings and typed responses", async ()
 
 test("unsafe task and approval IDs fail before fetch", async () => {
   const client = createHttpMvpClient({ fetchImpl: async () => assert.fail("unexpected fetch") });
-  for (const id of ["../x", "a/b", "", ".", "..", "a\\b", "x\0y"]) {
+  for (const id of ["../x", "a/b", "", ".", "..", "a\\b", "x\0y", " .. ", "%2e%2E", "%252f", "x\ry", "\ud800"]) {
     await assert.rejects(client.stopTask(id), /无效的路径标识符/);
     await assert.rejects(client.decideApproval(id, { decision: "approve" }), /无效的路径标识符/);
   }
@@ -67,12 +67,23 @@ test("rejects invalid workspace records and chat replies", async () => {
     { ...workspace, tasks: [{ ...task, timeline: [{ at: "now", text: "" }] }] },
     { ...workspace, tasks: [{ ...task, evidence: [null] }] },
     { ...workspace, approvals: [{ ...approval, riskLevel: "unknown" }] },
+    { ...workspace, messages: [message, message] },
+    { ...workspace, tasks: [task, task] },
+    { ...workspace, approvals: [approval, approval] },
+    { ...workspace, messages: [{ ...message, spawnedTaskId: ".." }] },
+    { ...workspace, tasks: [{ ...task, taskId: "%2f" }] },
+    { ...workspace, approvals: [{ ...approval, taskId: "../other" }] },
+    { ...workspace, approvals: [{ ...approval, approvalId: "\r" }] },
   ]) {
     await assert.rejects(mock(invalid).getWorkspace(), /工作区响应格式无效/);
   }
   const reply = { accepted: true, action: "quick_reply", turnId: "r", replyText: "OK" };
   assert.deepEqual(await mock(reply).sendChat(chat), reply);
-  for (const invalid of [{ ...reply, accepted: false }, { ...reply, action: "other" }, { ...reply, replyText: 1 }]) {
+  for (const invalid of [
+    { ...reply, accepted: false }, { ...reply, action: "other" }, { ...reply, replyText: 1 },
+    { ...reply, turnId: "" }, { ...reply, action: "spawn_task" }, { ...reply, action: "spawn_task", taskId: ".." },
+    { ...reply, taskId: "unexpected" },
+  ]) {
     await assert.rejects(mock(invalid).sendChat(chat), /聊天响应格式无效/);
   }
 });
@@ -135,7 +146,24 @@ test("SSE handles named and generic events, reconnects, invalid data and cleanup
   assert.deepEqual(states, ["connecting", "online", "offline", "online"]);
 });
 
-test("SSE remembers only the last 512 distinct IDs", () => {
+test("SSE rejects contradictory names, statuses and unsafe IDs before deduplication", () => {
+  const { source, events, unsubscribe } = subscribe();
+  source.emit("chat.settled", JSON.stringify(delta), "1");
+  for (const value of [
+    { type: "approval.requested", approval: { ...approval, status: "approved" } },
+    { type: "approval.resolved", approval },
+    { type: "task.updated", task: { ...task, taskId: "%2e." } },
+    { type: "chat.delta", turnId: " ", delta: "text" },
+  ]) source.emit("message", JSON.stringify({ ...value, timestamp: 2 }), "1");
+  source.emit("message", JSON.stringify(delta), "1");
+  const settled = { type: "chat.settled", turnId: "r", message, timestamp: 2 };
+  source.emit("message", JSON.stringify(settled), "1");
+  source.emit("message", JSON.stringify(settled), "1");
+  assert.deepEqual(events, [delta, settled]);
+  unsubscribe();
+});
+
+test("SSE remembers only the last 512 distinct events with IDs", () => {
   const { source, events, unsubscribe } = subscribe();
   const emit = (id: number) => source.emit("message", JSON.stringify(delta), String(id));
   for (let i = 0; i < 513; i++) emit(i);

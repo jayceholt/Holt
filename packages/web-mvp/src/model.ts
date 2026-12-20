@@ -62,13 +62,11 @@ export interface WorkspaceSnapshot {
   approvals: ApprovalItem[];
 }
 
-export interface ChatResponse {
+export type ChatResponse = {
   accepted: true;
   turnId: string;
-  action: "quick_reply" | "spawn_task";
   replyText?: string;
-  taskId?: string;
-}
+} & ({ action: "quick_reply"; taskId?: never } | { action: "spawn_task"; taskId: string });
 
 export type MvpEvent =
   | { type: "chat.delta"; turnId: string; delta: string; timestamp: number }
@@ -88,4 +86,27 @@ export interface MvpClient {
   archiveTask(taskId: string): Promise<void>;
   decideApproval(approvalId: string, input: { decision: "approve" | "reject"; reason?: string }): Promise<void>;
   subscribe(onEvent: (ev: MvpEvent) => void, onConn: (state: ConnectionState) => void): () => void;
+}
+
+export function canStop(task: TaskCard) {
+  return !task.archived && ["queued", "running", "waiting_approval"].includes(task.status);
+}
+
+export function canReassign(task: TaskCard) {
+  return canStop(task) || (!task.archived && (task.status === "cancelled" || task.status === "failed"));
+}
+
+export function canDecide(snapshot: WorkspaceSnapshot, item: ApprovalItem) {
+  return item.status === "pending" && snapshot.tasks.some(task =>
+    task.taskId === item.taskId && !task.archived && task.status === "waiting_approval");
+}
+
+// Non-secure HTTP previews expose getRandomValues but may lack randomUUID.
+export function newId(): string {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 15) | 64;
+  bytes[8] = (bytes[8]! & 63) | 128;
+  return Array.from(bytes, (byte, i) =>
+    ([4, 6, 8, 10].includes(i) ? "-" : "") + byte.toString(16).padStart(2, "0")).join("");
 }

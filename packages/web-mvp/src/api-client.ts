@@ -14,17 +14,29 @@ function optionalString(value: unknown) {
   return value === undefined || isString(value);
 }
 
+function isId(value: unknown): value is string {
+  return isString(value) && !!value.trim() && !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(value);
+}
+
+function isPathId(value: unknown): value is string {
+  return isId(value) && !/^(?:\.|\.\.)$/.test(value.trim()) && !/[/\\]|%[0-9a-f]{2}/i.test(value);
+}
+
+function unique(ids: string[]) {
+  return new Set(ids).size === ids.length;
+}
+
 function oneOf(value: unknown, ...choices: string[]) {
   return isString(value) && choices.includes(value);
 }
 
 function isMessage(v: unknown): v is ChatMessage {
-  return isRecord(v) && isString(v.messageId) && oneOf(v.role, "user", "router")
-    && isString(v.text) && Number.isFinite(v.createdAt) && optionalString(v.spawnedTaskId);
+  return isRecord(v) && isId(v.messageId) && oneOf(v.role, "user", "router")
+    && isString(v.text) && Number.isFinite(v.createdAt) && (v.spawnedTaskId === undefined || isPathId(v.spawnedTaskId));
 }
 
 function isTask(v: unknown): v is TaskCard {
-  return isRecord(v) && isString(v.taskId) && isString(v.title) && isString(v.goal)
+  return isRecord(v) && isPathId(v.taskId) && isString(v.title) && isString(v.goal)
     && oneOf(v.engine, "pi", "codex", "agy")
     && oneOf(v.status, "queued", "running", "waiting_approval", "waiting_review", "done", "failed", "cancelled")
     && isString(v.summary) && typeof v.archived === "boolean"
@@ -36,7 +48,7 @@ function isTask(v: unknown): v is TaskCard {
 }
 
 function isApproval(v: unknown): v is ApprovalItem {
-  return isRecord(v) && isString(v.approvalId) && isString(v.taskId)
+  return isRecord(v) && isPathId(v.approvalId) && isPathId(v.taskId)
     && oneOf(v.riskLevel, "L0_READ", "L1_LOCAL_REVERSIBLE", "L2_EXTERNAL_WRITE", "L3_HIGH_SENSITIVE")
     && isString(v.actionSummary) && isString(v.impactDetails)
     && oneOf(v.status, "pending", "approved", "rejected") && optionalString(v.reason)
@@ -46,34 +58,37 @@ function isApproval(v: unknown): v is ApprovalItem {
 function isWorkspaceSnapshot(v: unknown): v is WorkspaceSnapshot {
   return isRecord(v) && Array.isArray(v.messages) && v.messages.every(isMessage)
     && Array.isArray(v.tasks) && v.tasks.every(isTask)
-    && Array.isArray(v.approvals) && v.approvals.every(isApproval);
+    && Array.isArray(v.approvals) && v.approvals.every(isApproval)
+    && unique(v.messages.map(m => m.messageId)) && unique(v.tasks.map(t => t.taskId))
+    && unique(v.approvals.map(a => a.approvalId));
 }
 
 function isChatResponse(v: unknown): v is ChatResponse {
-  return isRecord(v) && v.accepted === true && isString(v.turnId)
-    && oneOf(v.action, "quick_reply", "spawn_task")
-    && optionalString(v.replyText) && optionalString(v.taskId);
+  return isRecord(v) && v.accepted === true && isId(v.turnId) && optionalString(v.replyText)
+    && ((v.action === "quick_reply" && v.taskId === undefined)
+      || (v.action === "spawn_task" && isPathId(v.taskId)));
 }
 
 function isMvpEvent(v: unknown): v is MvpEvent {
   if (!isRecord(v) || !Number.isFinite(v.timestamp)) return false;
   switch (v.type) {
     case "chat.delta":
-      return isString(v.turnId) && isString(v.delta);
+      return isId(v.turnId) && isString(v.delta);
     case "chat.settled":
-      return isString(v.turnId) && isMessage(v.message);
+      return isId(v.turnId) && isMessage(v.message);
     case "task.updated":
       return isTask(v.task);
     case "approval.requested":
+      return isApproval(v.approval) && v.approval.status === "pending";
     case "approval.resolved":
-      return isApproval(v.approval);
+      return isApproval(v.approval) && v.approval.status !== "pending";
     default:
       return false;
   }
 }
 
 function encodeId(id: string): string {
-  if (!id.trim() || id === "." || id === ".." || /[/\\\x00]/.test(id)) {
+  if (!isPathId(id)) {
     throw new Error("无效的路径标识符");
   }
   return encodeURIComponent(id);
@@ -150,16 +165,18 @@ export function createHttpMvpClient(options: {
 
       function receive(event: Event) {
         const { data, lastEventId } = event as MessageEvent<string>;
-        if (lastEventId && seen.has(lastEventId)) return;
+        // EventSource inherits the last ID when a subsequent event omits its id field.
+        const key = lastEventId && JSON.stringify([lastEventId, data]);
+        if (key && seen.has(key)) return;
         let value: unknown;
         try {
           value = JSON.parse(data);
         } catch {
           return;
         }
-        if (!isMvpEvent(value)) return;
-        if (lastEventId) {
-          seen.add(lastEventId);
+        if (!isMvpEvent(value) || (event.type !== "message" && event.type !== value.type)) return;
+        if (key) {
+          seen.add(key);
           if (seen.size > 512) seen.delete(seen.values().next().value!);
         }
         onEvent(value);

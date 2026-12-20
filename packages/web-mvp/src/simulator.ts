@@ -1,4 +1,5 @@
 import type { WorkerEngine } from "@holt/contracts";
+import { newId } from "./model.js";
 import type {
   ApprovalItem, ChatMessage, ChatResponse, ConnectionState, MvpClient,
   MvpEvent, SteerMode, TaskCard, WorkspaceSnapshot,
@@ -79,6 +80,7 @@ export function createSimulatorClient(options: {
   function requireTask(id: string, ...allowed: TaskCard["status"][]) {
     const task = state.tasks.find(t => t.taskId === id);
     if (!task) throw new Error("任务不存在: " + id);
+    if (task.archived) throw new Error("任务已归档: " + id);
     if (!allowed.includes(task.status)) {
       throw new Error("任务 " + id + " 当前状态为 " + task.status + "，需要 " + allowed.join(" / "));
     }
@@ -92,9 +94,9 @@ export function createSimulatorClient(options: {
     emit({ type: "task.updated", task, timestamp });
   }
 
-  function notice(text: string, timestamp: number, turnId = crypto.randomUUID() as string, spawnedTaskId?: string) {
+  function notice(text: string, timestamp: number, turnId = newId(), spawnedTaskId?: string) {
     const message: ChatMessage = {
-      messageId: crypto.randomUUID(), role: "router", text: text.replace(/\s+/g, " "), createdAt: timestamp,
+      messageId: newId(), role: "router", text: text.replace(/\s+/g, " "), createdAt: timestamp,
     };
     if (spawnedTaskId) message.spawnedTaskId = spawnedTaskId;
     state.messages.push(message);
@@ -130,10 +132,13 @@ export function createSimulatorClient(options: {
     async sendChat({ messageId, text }) {
       const previous = responses.get(messageId);
       if (previous) return structuredClone(previous);
+      if (!messageId.trim() || state.messages.some(m => m.messageId === messageId)) {
+        throw new Error("消息标识符无效或已存在");
+      }
       text = text.trim();
       if (!text) throw new Error("消息不能为空");
       const timestamp = now();
-      const turnId = crypto.randomUUID();
+      const turnId = newId();
       state.messages.push({ messageId, role: "user", text, createdAt: timestamp });
       const reply = quickReply(text);
       if (reply) {
@@ -144,7 +149,7 @@ export function createSimulatorClient(options: {
         return structuredClone(response);
       }
 
-      const taskId = "t-" + crypto.randomUUID();
+      const taskId = "t-" + newId();
       const engine = route(text);
       const task: TaskCard = {
         taskId, title: text.slice(0, 48), goal: text, engine, status: "running",
@@ -211,12 +216,12 @@ export function createSimulatorClient(options: {
       const task = requireTask(taskId, "running");
       const at = now();
       const riskLevel = risk(task.goal);
-      if (!riskLevel || state.approvals.some(a => a.taskId === taskId && a.status === "approved")) {
+      if (!riskLevel) {
         return finish(task, at);
       }
       task.status = "waiting_approval";
       const approval: ApprovalItem = {
-        approvalId: "ap-" + crypto.randomUUID(), taskId, riskLevel, actionSummary: task.goal,
+        approvalId: "ap-" + newId(), taskId, riskLevel, actionSummary: task.goal,
         impactDetails: riskLevel === "L3_HIGH_SENSITIVE"
           ? "可能造成数据丢失、生产服务中断或资金支出，请确认操作范围。"
           : "将写入外部系统，变更可能对其他人可见。",

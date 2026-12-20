@@ -186,3 +186,34 @@ test("initial data, snapshots and subscriber events are isolated; reset clears r
   assert.equal((await client.sendChat({ messageId: "retry", text: "你好" })).action, "quick_reply");
   assert.equal(events.length, 1);
 });
+
+test("archived cancellations cannot restart, mutate or be archived twice", async () => {
+  const { client, events } = setup();
+  await client.stopTask("t-101");
+  await client.archiveTask("t-101");
+  const before = await client.getWorkspace();
+  const count = events.length;
+  await assert.rejects(client.reassignTask("t-101", {}), /已归档/);
+  await assert.rejects(client.archiveTask("t-101"), /已归档/);
+  await assert.rejects(client.decideApproval("ap-101", { decision: "approve" }), /已处理/);
+  assert.deepEqual(await client.getWorkspace(), before);
+  assert.equal(events.length, count);
+});
+
+test("a historical approval does not authorize a fresh operation on the same task", async () => {
+  const initial = await createSimulatorClient().getWorkspace();
+  initial.approvals[0]!.status = "approved";
+  initial.tasks[0]!.status = "running";
+  const client = createSimulatorClient({ initial });
+  await client.advanceTask("t-101");
+  const snapshot = await client.getWorkspace();
+  assert.equal(snapshot.tasks[0]!.status, "waiting_approval");
+  assert.deepEqual(snapshot.approvals.map(a => a.status), ["approved", "pending"]);
+});
+
+test("seeded and empty message IDs cannot introduce duplicate messages", async () => {
+  const { client, events } = setup();
+  for (const messageId of ["m-1", " "]) await assert.rejects(client.sendChat({ messageId, text: "你好" }), /标识符/);
+  assert.equal(events.length, 0);
+  assert.equal((await client.getWorkspace()).messages.length, 2);
+});
