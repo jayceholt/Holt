@@ -1,0 +1,40 @@
+import { DatabaseSync } from "node:sqlite";
+import { SqliteRouteTableStore } from "./route-table-store.js";
+import { SqliteTaskLedgerStore } from "./task-ledger-store.js";
+import { SqliteMailboxStore } from "./mailbox-store.js";
+import { verifySchema } from "./sqlite.js";
+
+export class HoltStateStore {
+  readonly db: DatabaseSync;
+  readonly routes: SqliteRouteTableStore;
+  readonly tasks: SqliteTaskLedgerStore;
+  readonly mailbox: SqliteMailboxStore;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    this.routes = new SqliteRouteTableStore(db);
+    this.tasks = new SqliteTaskLedgerStore(db);
+    this.mailbox = new SqliteMailboxStore(db);
+  }
+
+  static open(dbFilePath: string): HoltStateStore {
+    const db = new DatabaseSync(dbFilePath);
+    try {
+      db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+      if (db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode !== "wal" ||
+          db.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 1 ||
+          db.prepare("PRAGMA busy_timeout").get()?.timeout !== 5000) {
+        throw new Error("SQLite requires WAL, foreign_keys and a 5000 ms busy_timeout");
+      }
+      verifySchema(db);
+      return new HoltStateStore(db);
+    } catch (err) {
+      db.close();
+      throw err;
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
