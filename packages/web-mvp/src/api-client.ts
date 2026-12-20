@@ -1,0 +1,196 @@
+import type {
+  ApprovalItem, ChatMessage, ChatResponse, MvpClient, MvpEvent, TaskCard, WorkspaceSnapshot,
+} from "./model.js";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function optionalString(value: unknown) {
+  return value === undefined || isString(value);
+}
+
+function isId(value: unknown): value is string {
+  return isString(value) && !!value.trim() && !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(value);
+}
+
+function isPathId(value: unknown): value is string {
+  return isId(value) && !/^(?:\.|\.\.)$/.test(value.trim()) && !/[/\\]|%[0-9a-f]{2}/i.test(value);
+}
+
+function unique(ids: string[]) {
+  return new Set(ids).size === ids.length;
+}
+
+function oneOf(value: unknown, ...choices: string[]) {
+  return isString(value) && choices.includes(value);
+}
+
+function isMessage(v: unknown): v is ChatMessage {
+  return isRecord(v) && isId(v.messageId) && oneOf(v.role, "user", "router")
+    && isString(v.text) && Number.isFinite(v.createdAt) && (v.spawnedTaskId === undefined || isPathId(v.spawnedTaskId));
+}
+
+function isTask(v: unknown): v is TaskCard {
+  return isRecord(v) && isPathId(v.taskId) && isString(v.title) && isString(v.goal)
+    && oneOf(v.engine, "pi", "codex", "agy")
+    && oneOf(v.status, "queued", "running", "waiting_approval", "waiting_review", "done", "failed", "cancelled")
+    && isString(v.summary) && typeof v.archived === "boolean"
+    && Number.isFinite(v.createdAt) && Number.isFinite(v.updatedAt)
+    && Array.isArray(v.evidence) && v.evidence.every(item =>
+      isRecord(item) && isString(item.label) && optionalString(item.href) && oneOf(item.kind, "pr", "file", "link"))
+    && Array.isArray(v.timeline) && v.timeline.every(item =>
+      isRecord(item) && Number.isFinite(item.at) && isString(item.text));
+}
+
+function isApproval(v: unknown): v is ApprovalItem {
+  return isRecord(v) && isPathId(v.approvalId) && isPathId(v.taskId)
+    && oneOf(v.riskLevel, "L0_READ", "L1_LOCAL_REVERSIBLE", "L2_EXTERNAL_WRITE", "L3_HIGH_SENSITIVE")
+    && isString(v.actionSummary) && isString(v.impactDetails)
+    && oneOf(v.status, "pending", "approved", "rejected") && optionalString(v.reason)
+    && Number.isFinite(v.createdAt) && (v.decidedAt === undefined || Number.isFinite(v.decidedAt));
+}
+
+function isWorkspaceSnapshot(v: unknown): v is WorkspaceSnapshot {
+  return isRecord(v) && Array.isArray(v.messages) && v.messages.every(isMessage)
+    && Array.isArray(v.tasks) && v.tasks.every(isTask)
+    && Array.isArray(v.approvals) && v.approvals.every(isApproval)
+    && unique(v.messages.map(m => m.messageId)) && unique(v.tasks.map(t => t.taskId))
+    && unique(v.approvals.map(a => a.approvalId));
+}
+
+function isChatResponse(v: unknown): v is ChatResponse {
+  return isRecord(v) && v.accepted === true && isId(v.turnId) && optionalString(v.replyText)
+    && ((v.action === "quick_reply" && v.taskId === undefined)
+      || (v.action === "spawn_task" && isPathId(v.taskId)));
+}
+
+function isMvpEvent(v: unknown): v is MvpEvent {
+  if (!isRecord(v) || !Number.isFinite(v.timestamp)) return false;
+  switch (v.type) {
+    case "chat.delta":
+      return isId(v.turnId) && isString(v.delta);
+    case "chat.settled":
+      return isId(v.turnId) && isMessage(v.message);
+    case "task.updated":
+      return isTask(v.task);
+    case "approval.requested":
+      return isApproval(v.approval) && v.approval.status === "pending";
+    case "approval.resolved":
+      return isApproval(v.approval) && v.approval.status !== "pending";
+    default:
+      return false;
+  }
+}
+
+function encodeId(id: string): string {
+  if (!isPathId(id)) {
+    throw new Error("无效的路径标识符");
+  }
+  return encodeURIComponent(id);
+}
+
+export function createHttpMvpClient(options: {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  EventSourceImpl?: typeof EventSource;
+} = {}): MvpClient {
+  const base = (options.baseUrl ?? "").replace(/\/+$/, "");
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+
+  async function request(method: "GET" | "POST", path: string, input?: object): Promise<unknown> {
+    const signal = globalThis.AbortSignal?.timeout?.(15000);
+    try {
+      const response = await fetchImpl(base + path, {
+        method, mode: "same-origin", credentials: "same-origin", signal,
+        ...(input === undefined ? {} : {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        }),
+      });
+      if (!response.ok) throw new Error(`请求失败（HTTP ${response.status}）：${path}`);
+      if (method === "GET" || path === "/v1/chat") return await response.json();
+    } catch (error) {
+      if (signal?.aborted || (error instanceof Error && error.name === "TimeoutError")) {
+        throw new Error(`请求超时：${path}`, { cause: error });
+      }
+      if (error instanceof SyntaxError) throw new Error(`响应不是有效的 JSON：${path}`, { cause: error });
+      throw error;
+    }
+  }
+
+  return {
+    async getWorkspace() {
+      const result = await request("GET", "/v1/workspace");
+      if (!isWorkspaceSnapshot(result)) throw new Error("工作区响应格式无效");
+      return result;
+    },
+    async sendChat(input) {
+      const result = await request("POST", "/v1/chat", input);
+      if (!isChatResponse(result)) throw new Error("聊天响应格式无效");
+      return result;
+    },
+    async steerTask(taskId, input) {
+      await request("POST", `/v1/tasks/${encodeId(taskId)}/steer`, input);
+    },
+    async stopTask(taskId) {
+      await request("POST", `/v1/tasks/${encodeId(taskId)}/stop`);
+    },
+    async reassignTask(taskId, input) {
+      await request("POST", `/v1/tasks/${encodeId(taskId)}/reassign`, input);
+    },
+    async archiveTask(taskId) {
+      await request("POST", `/v1/tasks/${encodeId(taskId)}/archive`);
+    },
+    async decideApproval(approvalId, input) {
+      await request("POST", `/v1/approvals/${encodeId(approvalId)}/decision`, input);
+    },
+    subscribe(onEvent, onConn) {
+      const url = base + "/v1/events";
+      // EventSource has no fetch-style mode option.
+      if (globalThis.location && new URL(url, location.href).origin !== location.origin) {
+        throw new Error("事件流地址必须与当前页面同源");
+      }
+      onConn("connecting");
+      const Source = options.EventSourceImpl ?? globalThis.EventSource;
+      const source = new Source(url);
+      const seen = new Set<string>();
+      const types = ["message", "chat.delta", "chat.settled", "task.updated", "approval.requested", "approval.resolved"];
+      const online = () => onConn("online");
+      const offline = () => onConn("offline");
+
+      function receive(event: Event) {
+        const { data, lastEventId } = event as MessageEvent<string>;
+        // EventSource inherits the last ID when a subsequent event omits its id field.
+        const key = lastEventId && JSON.stringify([lastEventId, data]);
+        if (key && seen.has(key)) return;
+        let value: unknown;
+        try {
+          value = JSON.parse(data);
+        } catch {
+          return;
+        }
+        if (!isMvpEvent(value) || (event.type !== "message" && event.type !== value.type)) return;
+        if (key) {
+          seen.add(key);
+          if (seen.size > 512) seen.delete(seen.values().next().value!);
+        }
+        onEvent(value);
+      }
+
+      source.addEventListener("open", online);
+      source.addEventListener("error", offline);
+      for (const type of types) source.addEventListener(type, receive);
+      return () => {
+        source.removeEventListener("open", online);
+        source.removeEventListener("error", offline);
+        for (const type of types) source.removeEventListener(type, receive);
+        source.close();
+      };
+    },
+  };
+}

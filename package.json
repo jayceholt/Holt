@@ -17,7 +17,10 @@
     "typecheck": "tsc -b --emitDeclarationOnly",
     "clean": "tsc -b --clean",
     "test": "npm run build && node --test packages/*/dist/**/*.test.js",
-    "init-data": "npm run build && node packages/bootstrap/dist/cli.js"
+    "init-data": "npm run build && node packages/bootstrap/dist/cli.js",
+    "build:web-mvp": "tsc -b packages/web-mvp && node packages/web-mvp/build.mjs",
+    "export:web-mvp": "tsc -b packages/web-mvp && node packages/web-mvp/build.mjs --export",
+    "web:mvp": "npm run build:web-mvp && node packages/web-mvp/serve.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
