@@ -3,6 +3,7 @@ import type { InboundEnvelope } from "./channel.js";
 import type { CreateSessionRequest, SubmitApprovalRequest } from "./control-plane.js";
 import type { RouteAnchorKind, RouteEntry } from "./routing.js";
 import type { TaskDispatch, WorkerReceipt } from "./ledger.js";
+import type { MailboxEnqueueInput } from "./mailbox.js";
 import type { MemoryIngestBatch } from "./memory.js";
 import type { EvalTrace, SkillProposal } from "./eval.js";
 
@@ -11,6 +12,7 @@ export type ValidationResult<T> =
   | { ok: true; value: T }
   | { ok: false; errors: string[] };
 
+const MAILBOX_DIRECTIONS = new Set(["inbound", "outbound"]);
 const CHANNEL_KINDS: ReadonlySet<string> = new Set([
   "web_client",
   "feishu",
@@ -203,6 +205,64 @@ function toResult<T>(input: unknown, errors: string[]): ValidationResult<T> {
     return { ok: false, errors };
   }
   return { ok: true, value: input as T };
+}
+
+// JSON.stringify silently drops undefined properties, fills array holes and
+// converts non-finite numbers to null. Accept only plain JSON data properties.
+function isJsonData(value: unknown, ancestors = new Set<object>()): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "object" || ancestors.has(value)) return false;
+
+  const array = Array.isArray(value);
+  const keys = Reflect.ownKeys(value);
+  if (array) {
+    if (Object.getPrototypeOf(value) !== Array.prototype || keys.length !== value.length + 1) {
+      return false;
+    }
+  } else if (!isPlainObject(value)) {
+    return false;
+  }
+
+  ancestors.add(value);
+  for (const [index, key] of keys.entries()) {
+    if (array && key === "length") continue;
+    if (typeof key !== "string" || (array && key !== String(index))) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor?.enumerable || !("value" in descriptor) ||
+        !isJsonData(descriptor.value, ancestors)) return false;
+  }
+  ancestors.delete(value);
+  return true;
+}
+
+export function validateMailboxEnqueueInput(
+  value: unknown,
+): ValidationResult<MailboxEnqueueInput> {
+  if (!isPlainObject(value)) {
+    return { ok: false, errors: ["MailboxEnqueueInput must be a plain object"] };
+  }
+  const input = { ...value };
+  const errors: string[] = [];
+  requireNonEmptyString(input, "eventId", errors);
+  if (typeof input.eventId === "string" && /[\0\p{Surrogate}]/u.test(input.eventId)) {
+    errors.push("eventId must be well-formed Unicode without null bytes");
+  }
+  requireEnum(input, "direction", MAILBOX_DIRECTIONS, "MailboxDirection", errors);
+  requireSegmentId(input, "taskId", errors);
+  requireSegmentId(input, "nodeId", errors);
+  if (!isPlainObject(input.payload)) {
+    errors.push("payload must be a plain object");
+  } else {
+    const message = "payload must be JSON-serializable";
+    try {
+      if (!isJsonData(input.payload)) errors.push(message);
+    } catch {
+      errors.push(message);
+    }
+  }
+  requireTimestamp(input, "createdAt", errors);
+  return toResult<MailboxEnqueueInput>(input, errors);
 }
 
 /** Validate session preferences before selecting an execution node. */

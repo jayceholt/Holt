@@ -7,6 +7,7 @@ import {
   canTransitionTaskStatus,
   evaluateDefaultRiskPolicy,
   validateInboundEnvelope,
+  validateMailboxEnqueueInput,
   validateMemoryIngestBatch,
   validateRouteEntry,
   validateSkillProposal,
@@ -382,4 +383,80 @@ describe("Runtime contract validators", () => {
       assert.equal(validateSkillProposal(invalid).ok, false);
     }
   });
+});
+
+describe("validateMailboxEnqueueInput", () => {
+  const base = {
+    eventId: "evt-1",
+    direction: "inbound",
+    taskId: "task-1",
+    nodeId: "node-1",
+    payload: { rows: [{ value: 42 }, null], complete: false },
+    createdAt: 0,
+  };
+
+  for (const direction of ["inbound", "outbound"]) {
+    it(`accepts nested ${direction} data`, () => {
+      const input = { ...base, direction };
+      assert.deepEqual(validateMailboxEnqueueInput(input), { ok: true, value: input });
+    });
+  }
+
+  it("rejects a null input", () => {
+    assert.deepEqual(validateMailboxEnqueueInput(null), {
+      ok: false,
+      errors: ["MailboxEnqueueInput must be a plain object"],
+    });
+  });
+
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  const segment = "must be a valid safe identifier segment (alphanumeric, '.', '_', '-')";
+  const plain = "payload must be a plain object";
+  const json = "payload must be JSON-serializable";
+  const timestamp = "createdAt must be a finite non-negative TimestampMs";
+  const cases: [string, Record<string, unknown>, string][] = [
+    ["blank eventId", { eventId: "  " }, "eventId must be a non-empty string"],
+    ["numeric eventId", { eventId: 1 }, "eventId must be a non-empty string"],
+    ["embedded null", { eventId: "e\0x" }, "eventId must be well-formed Unicode without null bytes"],
+    ["unpaired surrogate", { eventId: "\ud800" }, "eventId must be well-formed Unicode without null bytes"],
+    ["unknown direction", { direction: "both" }, "direction must be a valid MailboxDirection"],
+    ["task traversal", { taskId: "../task" }, `taskId ${segment}`],
+    ["reserved node name", { nodeId: "CON" }, `nodeId ${segment}`],
+    ["array", { payload: [] }, plain],
+    ["null payload", { payload: null }, plain],
+    ["primitive", { payload: 1 }, plain],
+    ["custom prototype", { payload: { __proto__: { polluted: true } } }, plain],
+    ["own __proto__ key", { payload: { ["__proto__"]: {} } }, plain],
+    ["nested __proto__", { payload: { rows: [{ ["__proto__"]: {} }] } }, json],
+    ["nested custom prototype", { payload: { row: new Date() } }, json],
+    ["undefined property", { payload: { row: { x: undefined } } }, json],
+    ["undefined element", { payload: { rows: [undefined] } }, json],
+    ["sparse array", { payload: { rows: Array(1) } }, json],
+    ["nested NaN", { payload: { row: { x: NaN } } }, json],
+    ["nested Infinity", { payload: { rows: [Infinity] } }, json],
+    ["symbol", { payload: { x: Symbol() } }, json],
+    ["function", { payload: { x: () => 1 } }, json],
+    ["custom JSON output", { payload: { toJSON: () => 1 } }, json],
+    ["cycle", { payload: circular }, json],
+    ["nested BigInt", { payload: { values: [1n] } }, json],
+    ["undefined JSON output", { payload: { toJSON: () => undefined } }, json],
+    ["negative timestamp", { createdAt: -1 }, timestamp],
+    ["NaN timestamp", { createdAt: NaN }, timestamp],
+  ];
+
+  it("allows repeated references to the same non-circular JSON object", () => {
+    const row = { x: 0 };
+    const input = { ...base, payload: { rows: [row, row] } };
+    assert.deepEqual(validateMailboxEnqueueInput(input), { ok: true, value: input });
+  });
+
+  for (const [name, patch, error] of cases) {
+    it(`rejects ${name}`, () => {
+      assert.deepEqual(validateMailboxEnqueueInput({ ...base, ...patch }), {
+        ok: false,
+        errors: [error],
+      });
+    });
+  }
 });
