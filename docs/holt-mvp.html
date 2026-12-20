@@ -7,23 +7,51 @@
   <meta name="color-scheme" content="light dark">
   <title>Holt · 个人工作台</title>
   <style>:root {
-  color-scheme:light dark;
-  --paper:light-dark(#fefefe,#1c1c1e); --side:light-dark(#f5f5f6,#151516); --selected:light-dark(#e9e9eb,#303032);
-  --ink:light-dark(#202124,#f0f0f2); --mid:light-dark(#57595e,#bfc0c5); --soft:light-dark(#74767d,#a4a5ab);
-  --edge:light-dark(#e1e1e4,#39393c); --faint:light-dark(#ededee,#303033); --hover:light-dark(#f5f5f6,#27272a);
-  --blue:light-dark(#1266d5,#82baff);--tint:light-dark(#ecf4ff,#1b314c); --strong:light-dark(#39393c,#d5d5d6);
-  --green:light-dark(#187958,#65d4a0);--mint:light-dark(#eaf8f0,#16372b);
-  --amber:light-dark(#a66010,#ffc474);--sand:light-dark(#fff4de,#403221);
-  --purple:light-dark(#7955ca,#bc9aef);--lilac:light-dark(#f2efff,#322748);
-  --red:light-dark(#c53a33,#fe948c);--rose:light-dark(#fff0f0,#3e2726);
+  color-scheme: light;
+  --paper:#fefefe; --side:#f5f5f6; --selected:#e9e9eb;
+  --nav-active:#e5e5e8; --count-bg:#ffedca;
+  --composer-edge:#dadadd; --composer-focus:#b5b6be;
+  --ink:#202124; --mid:#57595e; --soft:#74767d;
+  --edge:#e1e1e4; --faint:#ededee; --hover:#f5f5f6;
+  --blue:#1266d5;--tint:#ecf4ff; --strong:#39393c;
+  --green:#187958;--mint:#eaf8f0;
+  --amber:#a66010;--sand:#fff4de;
+  --purple:#7955ca;--lilac:#f2efff;
+  --red:#c53a33;--rose:#fff0f0;
   --shadow:0 8px 28px #18191b0b,0 2px 6px #18191b08,0 1px 2px #18191b06;
   --rail:clamp(220px,17vw,252px);--pad:clamp(32px,5vw,100px);--max:920px;
   --ease:cubic-bezier(.2,.75,.3,1);
   color:var(--ink);background:var(--paper);
   font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
 }
-:root[data-theme=dark]{color-scheme:dark}
-:root[data-theme=light]{color-scheme:light}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper:#1c1c1e; --side:#151516; --selected:#303032;
+  --nav-active:#323235; --count-bg:#513c22;
+  --composer-edge:#424245; --composer-focus:#68686c;
+  --ink:#f0f0f2; --mid:#bfc0c5; --soft:#a4a5ab;
+  --edge:#39393c; --faint:#303033; --hover:#27272a;
+  --blue:#82baff;--tint:#1b314c; --strong:#d5d5d6;
+  --green:#65d4a0;--mint:#16372b;
+  --amber:#ffc474;--sand:#403221;
+  --purple:#bc9aef;--lilac:#322748;
+  --red:#fe948c;--rose:#3e2726;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]), :root[data-theme="system"] {
+    color-scheme: dark;
+    --paper:#1c1c1e; --side:#151516; --selected:#303032;
+    --nav-active:#323235; --count-bg:#513c22;
+    --composer-edge:#424245; --composer-focus:#68686c;
+    --ink:#f0f0f2; --mid:#bfc0c5; --soft:#a4a5ab;
+    --edge:#39393c; --faint:#303033; --hover:#27272a;
+    --blue:#82baff;--tint:#1b314c; --strong:#d5d5d6;
+    --green:#65d4a0;--mint:#16372b;
+    --amber:#ffc474;--sand:#403221;
+    --purple:#bc9aef;--lilac:#322748;
+    --red:#fe948c;--rose:#3e2726;
+  }
+}
 * {box-sizing:border-box}
 body,h1,h2,h3,h4,p,ul,ol,pre,figure {margin:0}
 body {overflow:hidden; -webkit-font-smoothing:antialiased}
@@ -66,7 +94,7 @@ h3 {font-size:16px;line-height:1.5}
 .link svg {transition:transform .18s}
 .link:hover svg {transform:translateX(2px)}
 .dot {display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
-.count {border-radius:6px;padding:1px 6px;min-width:20px;text-align:center;font:600 12px/18px "Segoe UI",sans-serif;color:var(--amber);background:light-dark(#ffedca,#513c22)}
+.count {border-radius:6px;padding:1px 6px;min-width:20px;text-align:center;font:600 12px/18px "Segoe UI",sans-serif;color:var(--amber);background:var(--count-bg)}
 .box {border:1px solid var(--edge);background:var(--paper);border-radius:14px;overflow:hidden;box-shadow:0 1px 4px #18181b05}
 .mono {color:var(--soft);font:12px/1.65 "Cascadia Code",Consolas,"SFMono-Regular",monospace;overflow-wrap:anywhere}
 :where(button,div,span,p,h1,h2,h3,h4) {overflow-wrap:anywhere}
@@ -88,7 +116,7 @@ kbd{line-height:1.3;color:var(--soft);font-family:inherit;font-size:12px;letter-
 .nav{width:100%;height:41px;gap:11px;justify-content:flex-start;text-align:left;padding:0 10px;border-radius:9px;font-size:14px;font-weight:500}
 .nav .grow{white-space:nowrap;overflow:hidden}
 .nav:hover,.rail .icobtn:hover{background:var(--selected)}
-.nav[aria-current]{background:light-dark(#e5e5e8,#323235);font-weight:600}
+.nav[aria-current]{background:var(--nav-active);font-weight:600}
 .nav .number{color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
 .nav .count{background:var(--paper);color:var(--amber);border-radius:9px}
 .nav-symbol{display:grid;place-items:center;width:22px;height:22px;flex:none;border-radius:6px;background:linear-gradient(180deg,var(--top),var(--base));color:#fff;box-shadow:inset 0 0 0 .65px #10133c16,inset 0 1.5px 1px #ffffff66,0 1px 2px #1008251a}
@@ -141,10 +169,10 @@ button.env:hover {background:var(--selected);color:var(--ink)}
 #stream p:after{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%;margin-left:6px;vertical-align:middle;animation:blink 1s ease-in-out infinite alternate}
 @keyframes blink{to{opacity:.22}}
 .chatfoot {position:sticky;bottom:0;z-index:2;padding:18px 0 15px;background:linear-gradient(transparent 0,var(--paper) 18px)}
-.composer{background:var(--paper);border:1px solid light-dark(#dadadd,#424245);border-radius:21px;box-shadow:var(--shadow);transition:box-shadow .23s,border-color .23s;padding:19px 15px 14px 19px;position:relative;min-width:0}
-.composer:focus-within{border-color:light-dark(#b5b6be,#68686c);box-shadow:0 8px 30px #22262f10,0 2px 6px #21222808,0 0 0 2px #8882}
+.composer{background:var(--paper);border:1px solid var(--composer-edge);border-radius:21px;box-shadow:var(--shadow);transition:box-shadow .23s,border-color .23s;padding:19px 15px 14px 19px;position:relative;min-width:0}
+.composer:focus-within{border-color:var(--composer-focus);box-shadow:0 8px 30px #22262f10,0 2px 6px #21222808,0 0 0 2px #8882}
 .composer textarea{outline:none;background:none;display:block;width:100%;padding:0 3px;margin:0 0 10px;font-size:16px;border:none;resize:none;height:66px;max-height:min(185px,30dvh);line-height:1.65;caret-color:var(--ink)}
-.composer textarea::placeholder{color:light-dark(#929298,#929298)}
+.composer textarea::placeholder{color:#929298}
 .compose-foot{color:var(--mid);gap:7px;font-size:13px}
 .send{width:36px;height:36px;border-radius:50%;flex:none}
 .send svg{stroke-width:2.3}
