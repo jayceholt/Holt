@@ -1,0 +1,1107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-nb4LFm2JzPHud6tfmynfigjDNrsuOD3f+FXlMvIfWms='; connect-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Holt · 工作台</title>
+  <style>:root {
+  color-scheme: light;
+  --canvas: #eff3f7;
+  --panel: #f8fafc;
+  --surface: #fff;
+  --line: #dce3eb;
+  --text: #192639;
+  --muted: #58687c;
+  --accent: #3157c8;
+  --primary: #3157c8;
+  --green: #087452;
+  --amber: #965200;
+  --red: #bc3244;
+  --purple: #7241b9;
+  --slate: #426781;
+  --gap: clamp(12px, 1.2vw, 22px);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #10151e;
+  --panel: #161e29;
+  --surface: #1e2937;
+  --line: #334255;
+  --text: #edf2fb;
+  --muted: #a9b8cb;
+  --accent: #99b8ff;
+  --primary: #4063d2;
+  --green: #74dfbc;
+  --amber: #ffc36e;
+  --red: #ff929e;
+  --purple: #c6a6ff;
+  --slate: #a0cbe7;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font: 14px/1.6 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  overflow-wrap: anywhere;
+}
+
+#app { height: 100dvh; display: flex; flex-direction: column; }
+header, h2, .row, .tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+header {
+  padding: 12px var(--gap);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+header strong { font-size: 19px; color: var(--text); }
+.logo {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--primary);
+  color: white;
+  font-size: 20px;
+}
+.push { margin-inline-start: auto; }
+aside { padding: 8px var(--gap); background: var(--surface); text-align: center; }
+
+main {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(380px, 1.35fr) minmax(280px, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  gap: var(--gap);
+  padding: var(--gap);
+}
+section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+h2 {
+  flex: none;
+  min-height: 60px;
+  margin: 0;
+  padding: 12px 16px;
+  font-size: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+small, code, time, .empty, .evidence { color: var(--muted); font-size: 12px; font-weight: 500; }
+.empty { text-align: center; margin: 36px auto; font-size: 14px; }
+
+button, textarea, input, select {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 8px 10px;
+}
+button { cursor: pointer; font-size: 13px; font-weight: 500; padding: 5px 10px; }
+button:enabled:hover { border-color: var(--accent); }
+button:disabled { opacity: .55; cursor: wait; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.primary { background: var(--primary); border-color: transparent; color: white; }
+.primary:enabled:hover { filter: brightness(1.1); }
+.plain, .link { color: var(--muted); background: transparent; border-color: transparent; padding-inline: 3px; }
+a, .link, .selected { color: var(--accent); }
+a { text-underline-offset: 3px; }
+.tabs { gap: 2px; background: var(--canvas); border-radius: 10px; padding: 3px; }
+.tabs button { padding: 3px 9px; }
+.tabs button:not(.selected) { background: transparent; border-color: transparent; color: var(--muted); }
+.selected { font-weight: 650; border-color: currentColor; }
+
+.pill {
+  color: var(--muted);
+  background: color-mix(in srgb, currentColor 11%, var(--surface));
+  border-radius: 99px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.waiting_approval, .connecting { color: var(--amber); }
+.waiting_review { color: var(--purple); }
+.running { color: var(--accent); }
+.queued { color: var(--slate); }
+.done, .online { color: var(--green); }
+.failed, .offline, .danger, [role="alert"] { color: var(--red); }
+.cancelled { color: var(--muted); }
+
+article, .composer {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--surface);
+  box-shadow: 0 2px 4px #12203906;
+}
+article { margin-bottom: 12px; scroll-margin: 14px; }
+h3 { margin: 10px 0 4px; font-size: 15px; }
+p { margin: 0; white-space: pre-wrap; }
+article p, .record { color: var(--muted); }
+.evidence:not(:empty) { margin-top: 8px; }
+.controls, .record {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 10px;
+  gap: 6px;
+}
+.controls .plain { margin-right: auto; }
+ol { border-left: 2px solid var(--line); margin: 14px 0 0 6px; padding-left: 18px; }
+li { margin-top: 6px; font-size: 13px; }
+li::marker { color: var(--accent); }
+time { font-variant-numeric: tabular-nums; margin-right: 6px; }
+.risk { border-left: 3px solid var(--amber); }
+.risk.high { border-left-color: var(--red); }
+.risk .row:last-child button { flex: 1; }
+textarea, input, select { width: 100%; display: block; }
+textarea { resize: vertical; min-height: 64px; max-height: 28dvh; }
+.editor {
+  margin-top: 12px;
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 12px;
+}
+.editor textarea, .risk input { margin: 10px 0; }
+
+.message, #stream { margin-bottom: 18px; }
+.message p, #stream {
+  width: fit-content;
+  max-width: 95%;
+  padding: 10px 13px;
+  border: 1px solid var(--line);
+  border-radius: 4px 14px 14px;
+  background: var(--surface);
+}
+.user { text-align: right; }
+.user p {
+  margin-left: auto;
+  text-align: left;
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  border-radius: 14px 4px 14px 14px;
+}
+footer { padding: 12px; border-top: 1px solid var(--line); }
+footer > .row button { font-size: 12px; padding: 4px 7px; border-radius: 99px; }
+.composer { margin-top: 10px; padding: 10px; }
+.composer textarea { border: none; padding: 2px; resize: none; }
+.composer:focus-within { border-color: var(--accent); }
+
+.highlight { outline: 2px solid var(--accent); animation: pulse 1s ease-out; }
+@keyframes pulse {
+  from { box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 18%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .highlight { animation: none; }
+}
+@media (max-width: 1040px) {
+  #app { height: auto; }
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  #chat { height: max(440px, 75dvh); }
+  #tasks, #approvals { max-height: 85dvh; }
+  .scroll { flex: auto; }
+  textarea, input, select { font-size: 16px; }
+}
+</style>
+</head>
+<body>
+  <div id="app"></div>
+  <script>(() => {
+  const factories = {
+"./main.js": function(require, module, exports) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const api_client_js_1 = require("./api-client.js");
+const simulator_js_1 = require("./simulator.js");
+const render_js_1 = require("./render.js");
+const live = /^https?:$/.test(location.protocol) && new URLSearchParams(location.search).get("mode") === "live";
+const simulator = live ? null : (0, simulator_js_1.createSimulatorClient)();
+const client = simulator ?? (0, api_client_js_1.createHttpMvpClient)();
+const reasons = new Map();
+const expanded = new Set();
+const state = {
+    live, conn: "connecting", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+    snapshot: { messages: [], tasks: [], approvals: [] }, streamingText: "", sending: false, busy: false,
+    taskTab: "active", expandedTimelines: expanded, steerTaskId: null, steerMode: "steer", steerDraft: "",
+    reassignTaskId: null, reassignEngine: "", reassignNote: "", highlightTaskId: null, highlightApprovalId: null,
+    approvalReasons: reasons, showResolvedApprovals: false, chatDraft: "", errorBanner: null, toast: null,
+};
+const app = document.getElementById("app");
+app.innerHTML = `<div id="top"></div><main><section id="chat"></section>
+  <section id="tasks"></section><section id="approvals"></section></main>`;
+function field(name) {
+    return app.querySelector(`[data-field="${name}"]`);
+}
+function render() {
+    document.documentElement.dataset.theme = state.theme;
+    document.getElementById("top").innerHTML = (0, render_js_1.renderTopBar)(state);
+    panel("chat", (0, render_js_1.renderChatPanel)(state));
+    panel("tasks", (0, render_js_1.renderTaskPanel)(state));
+    panel("approvals", (0, render_js_1.renderApprovalPanel)(state));
+}
+const previous = new Map();
+function panel(id, html) {
+    if (previous.get(id) === html)
+        return;
+    previous.set(id, html);
+    const root = document.getElementById(id);
+    const scroll = root.querySelector(".scroll");
+    const bottom = !scroll || scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 24;
+    const offset = scroll?.scrollTop ?? 0;
+    const active = document.activeElement;
+    const input = active instanceof HTMLElement && active.matches("[data-field]") && root.contains(active)
+        ? active : null;
+    const range = input && !(input instanceof HTMLSelectElement)
+        ? [input.selectionStart, input.selectionEnd, input.scrollTop] : null;
+    root.innerHTML = html;
+    const next = root.querySelector(".scroll");
+    next.scrollTop = id === "chat" && bottom ? next.scrollHeight : offset;
+    if (!input)
+        return;
+    const replacement = [...root.querySelectorAll("[data-field]")].find(el => el.dataset.field === input.dataset.field && el.dataset.id === input.dataset.id);
+    replacement?.focus({ preventScroll: true });
+    if (replacement && !(replacement instanceof HTMLSelectElement) && range) {
+        replacement.setSelectionRange(range[0], range[1]);
+        replacement.scrollTop = range[2];
+    }
+}
+function upsert(items, value, key) {
+    const index = items.findIndex(item => item[key] === value[key]);
+    if (index < 0)
+        items.push(value);
+    else
+        items[index] = value;
+}
+const streams = new Map();
+function receive(event) {
+    const { tasks, messages, approvals } = state.snapshot;
+    switch (event.type) {
+        case "chat.delta": {
+            streams.set(event.turnId, (streams.get(event.turnId) ?? "") + event.delta);
+            state.streamingText = [...streams.values()].join("\n");
+            const stream = document.getElementById("stream");
+            const log = stream.parentElement;
+            const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
+            stream.hidden = false;
+            stream.textContent = state.streamingText;
+            previous.delete("chat");
+            if (bottom)
+                log.scrollTop = log.scrollHeight;
+            return;
+        }
+        case "chat.settled":
+            streams.delete(event.turnId);
+            state.streamingText = [...streams.values()].join("\n");
+            upsert(messages, event.message, "messageId");
+            break;
+        case "task.updated":
+            upsert(tasks, event.task, "taskId");
+            break;
+        case "approval.resolved":
+        case "approval.requested":
+            upsert(approvals, event.approval, "approvalId");
+            if (event.type === "approval.resolved")
+                reasons.delete(event.approval.approvalId);
+            break;
+    }
+    render();
+}
+let toastTimer;
+function notify(text) {
+    state.toast = text;
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => { state.toast = null; render(); }, 2400);
+}
+function failure(error) {
+    state.errorBanner = error instanceof Error ? error.message : String(error);
+    render();
+}
+async function send() {
+    const text = state.chatDraft.trim();
+    if (!text || state.sending)
+        return;
+    const messageId = crypto.randomUUID();
+    state.snapshot.messages.push({ messageId, text, role: "user", createdAt: Date.now() });
+    state.sending = true;
+    state.chatDraft = "";
+    state.errorBanner = null;
+    render();
+    const log = app.querySelector("#chat .scroll");
+    log.scrollTop = log.scrollHeight;
+    field("chatDraft")?.focus();
+    try {
+        const response = await client.sendChat({ messageId, text });
+        if (response.taskId)
+            state.taskTab = "active";
+        if (live && state.conn !== "online")
+            await refresh();
+    }
+    catch (error) {
+        state.snapshot.messages = state.snapshot.messages.filter(m => m.messageId !== messageId);
+        if (!state.chatDraft)
+            state.chatDraft = text;
+        failure(error);
+    }
+    finally {
+        state.sending = false;
+        render();
+    }
+}
+async function perform(work, message) {
+    if (state.busy)
+        return;
+    state.busy = true;
+    state.errorBanner = null;
+    render();
+    try {
+        await work();
+        notify(message);
+        if (live && state.conn !== "online")
+            await refresh();
+    }
+    catch (error) {
+        failure(error);
+    }
+    finally {
+        state.busy = false;
+        render();
+    }
+}
+function draft(event) {
+    const el = event.target;
+    switch (el.dataset.field) {
+        case "chatDraft":
+            state.chatDraft = el.value;
+            break;
+        case "steerDraft":
+            state.steerDraft = el.value;
+            break;
+        case "reassignNote":
+            state.reassignNote = el.value;
+            break;
+        case "reassignEngine":
+            state.reassignEngine = el.value;
+            break;
+        case "reason":
+            reasons.set(el.dataset.id, el.value);
+            break;
+    }
+}
+app.addEventListener("input", draft);
+app.addEventListener("change", draft);
+app.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.target === field("chatDraft")) {
+        event.preventDefault();
+        void send();
+    }
+});
+let highlightTimer;
+function jump(kind, id) {
+    if (kind === "task") {
+        state.taskTab = state.snapshot.tasks.find(t => t.taskId === id)?.archived ? "archived" : "active";
+    }
+    state.highlightTaskId = kind === "task" ? id : null;
+    state.highlightApprovalId = kind === "approval" ? id : null;
+    render();
+    const card = [...app.querySelectorAll("article")].find(el => el.dataset[kind] === id);
+    card?.scrollIntoView({ block: "center", behavior: "smooth" });
+    clearTimeout(highlightTimer);
+    highlightTimer = window.setTimeout(() => {
+        state.highlightApprovalId = state.highlightTaskId = null;
+        render();
+    }, 2000);
+}
+app.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled)
+        return;
+    const { action, id = "" } = button.dataset;
+    let focus = "";
+    switch (action) {
+        case "theme":
+            state.theme = state.theme === "light" ? "dark" : "light";
+            break;
+        case "dismiss":
+            state.errorBanner = null;
+            break;
+        case "prompt":
+            state.chatDraft = id;
+            focus = "chatDraft";
+            break;
+        case "send":
+            void send();
+            return;
+        case "task":
+        case "approval":
+            jump(action, id);
+            return;
+        case "tab":
+            state.taskTab = id === "active" ? "active" : "archived";
+            break;
+        case "history":
+            state.showResolvedApprovals = !state.showResolvedApprovals;
+            break;
+        case "timeline":
+            if (!expanded.delete(id))
+                expanded.add(id);
+            break;
+        case "steer":
+            state.steerTaskId = state.steerTaskId === id ? null : id;
+            state.steerMode = "steer";
+            state.steerDraft = "";
+            focus = "steerDraft";
+            break;
+        case "mode":
+            state.steerMode = id === "followup" ? "followup" : "steer";
+            focus = "steerDraft";
+            break;
+        case "submitSteer":
+            void perform(async () => {
+                await client.steerTask(id, { text: state.steerDraft.trim(), mode: state.steerMode });
+                state.steerTaskId = null;
+                state.steerDraft = "";
+            }, "指令已发送");
+            return;
+        case "reassign":
+            state.reassignTaskId = state.reassignTaskId === id ? null : id;
+            state.reassignEngine = "";
+            state.reassignNote = "";
+            focus = "reassignEngine";
+            break;
+        case "submitReassign":
+            void perform(async () => {
+                await client.reassignTask(id, { engine: state.reassignEngine || undefined, note: state.reassignNote.trim() || undefined });
+                state.reassignTaskId = null;
+            }, "已重派");
+            return;
+        case "stop":
+            void perform(() => client.stopTask(id), "已停止");
+            return;
+        case "archive":
+            void perform(() => client.archiveTask(id), "已归档");
+            return;
+        case "advance":
+            if (simulator)
+                void perform(() => simulator.advanceTask(id), "已推进一步");
+            return;
+        case "approve":
+        case "reject":
+            void perform(() => client.decideApproval(id, {
+                decision: action, reason: action === "reject" ? reasons.get(id)?.trim() || undefined : undefined,
+            }), action === "approve" ? "已批准本次操作" : "已拒绝");
+            return;
+    }
+    render();
+    if (focus)
+        field(focus)?.focus();
+});
+// Replay events received while loading the initial or reconnect snapshot.
+let pending = null;
+async function refresh() {
+    if (pending)
+        return;
+    const events = [];
+    pending = events;
+    try {
+        state.snapshot = await client.getWorkspace();
+        streams.clear();
+        state.streamingText = "";
+    }
+    catch (error) {
+        failure(error);
+    }
+    finally {
+        pending = null;
+        events.forEach(receive);
+        render();
+    }
+}
+render();
+try {
+    client.subscribe(event => pending ? pending.push(event) : receive(event), conn => {
+        const reconnect = state.conn === "offline" && conn === "online";
+        state.conn = conn;
+        render();
+        if (reconnect)
+            void refresh();
+    });
+}
+catch (error) {
+    state.conn = "offline";
+    failure(error);
+}
+void refresh();
+//# sourceMappingURL=main.js.map
+
+},
+"./api-client.js": function(require, module, exports) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.createHttpMvpClient = createHttpMvpClient;
+function isRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isString(value) {
+    return typeof value === "string";
+}
+function optionalString(value) {
+    return value === undefined || isString(value);
+}
+function oneOf(value, ...choices) {
+    return isString(value) && choices.includes(value);
+}
+function isMessage(v) {
+    return isRecord(v) && isString(v.messageId) && oneOf(v.role, "user", "router")
+        && isString(v.text) && Number.isFinite(v.createdAt) && optionalString(v.spawnedTaskId);
+}
+function isTask(v) {
+    return isRecord(v) && isString(v.taskId) && isString(v.title) && isString(v.goal)
+        && oneOf(v.engine, "pi", "codex", "agy")
+        && oneOf(v.status, "queued", "running", "waiting_approval", "waiting_review", "done", "failed", "cancelled")
+        && isString(v.summary) && typeof v.archived === "boolean"
+        && Number.isFinite(v.createdAt) && Number.isFinite(v.updatedAt)
+        && Array.isArray(v.evidence) && v.evidence.every(item => isRecord(item) && isString(item.label) && optionalString(item.href) && oneOf(item.kind, "pr", "file", "link"))
+        && Array.isArray(v.timeline) && v.timeline.every(item => isRecord(item) && Number.isFinite(item.at) && isString(item.text));
+}
+function isApproval(v) {
+    return isRecord(v) && isString(v.approvalId) && isString(v.taskId)
+        && oneOf(v.riskLevel, "L0_READ", "L1_LOCAL_REVERSIBLE", "L2_EXTERNAL_WRITE", "L3_HIGH_SENSITIVE")
+        && isString(v.actionSummary) && isString(v.impactDetails)
+        && oneOf(v.status, "pending", "approved", "rejected") && optionalString(v.reason)
+        && Number.isFinite(v.createdAt) && (v.decidedAt === undefined || Number.isFinite(v.decidedAt));
+}
+function isWorkspaceSnapshot(v) {
+    return isRecord(v) && Array.isArray(v.messages) && v.messages.every(isMessage)
+        && Array.isArray(v.tasks) && v.tasks.every(isTask)
+        && Array.isArray(v.approvals) && v.approvals.every(isApproval);
+}
+function isChatResponse(v) {
+    return isRecord(v) && v.accepted === true && isString(v.turnId)
+        && oneOf(v.action, "quick_reply", "spawn_task")
+        && optionalString(v.replyText) && optionalString(v.taskId);
+}
+function isMvpEvent(v) {
+    if (!isRecord(v) || !Number.isFinite(v.timestamp))
+        return false;
+    switch (v.type) {
+        case "chat.delta":
+            return isString(v.turnId) && isString(v.delta);
+        case "chat.settled":
+            return isString(v.turnId) && isMessage(v.message);
+        case "task.updated":
+            return isTask(v.task);
+        case "approval.requested":
+        case "approval.resolved":
+            return isApproval(v.approval);
+        default:
+            return false;
+    }
+}
+function encodeId(id) {
+    if (!id.trim() || id === "." || id === ".." || /[/\\\x00]/.test(id)) {
+        throw new Error("无效的路径标识符");
+    }
+    return encodeURIComponent(id);
+}
+function createHttpMvpClient(options = {}) {
+    const base = (options.baseUrl ?? "").replace(/\/+$/, "");
+    const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+    async function request(method, path, input) {
+        const signal = globalThis.AbortSignal?.timeout?.(15000);
+        try {
+            const response = await fetchImpl(base + path, {
+                method, mode: "same-origin", credentials: "same-origin", signal,
+                ...(input === undefined ? {} : {
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(input),
+                }),
+            });
+            if (!response.ok)
+                throw new Error(`请求失败（HTTP ${response.status}）：${path}`);
+            if (method === "GET" || path === "/v1/chat")
+                return await response.json();
+        }
+        catch (error) {
+            if (signal?.aborted || (error instanceof Error && error.name === "TimeoutError")) {
+                throw new Error(`请求超时：${path}`, { cause: error });
+            }
+            if (error instanceof SyntaxError)
+                throw new Error(`响应不是有效的 JSON：${path}`, { cause: error });
+            throw error;
+        }
+    }
+    return {
+        async getWorkspace() {
+            const result = await request("GET", "/v1/workspace");
+            if (!isWorkspaceSnapshot(result))
+                throw new Error("工作区响应格式无效");
+            return result;
+        },
+        async sendChat(input) {
+            const result = await request("POST", "/v1/chat", input);
+            if (!isChatResponse(result))
+                throw new Error("聊天响应格式无效");
+            return result;
+        },
+        async steerTask(taskId, input) {
+            await request("POST", `/v1/tasks/${encodeId(taskId)}/steer`, input);
+        },
+        async stopTask(taskId) {
+            await request("POST", `/v1/tasks/${encodeId(taskId)}/stop`);
+        },
+        async reassignTask(taskId, input) {
+            await request("POST", `/v1/tasks/${encodeId(taskId)}/reassign`, input);
+        },
+        async archiveTask(taskId) {
+            await request("POST", `/v1/tasks/${encodeId(taskId)}/archive`);
+        },
+        async decideApproval(approvalId, input) {
+            await request("POST", `/v1/approvals/${encodeId(approvalId)}/decision`, input);
+        },
+        subscribe(onEvent, onConn) {
+            const url = base + "/v1/events";
+            // EventSource has no fetch-style mode option.
+            if (globalThis.location && new URL(url, location.href).origin !== location.origin) {
+                throw new Error("事件流地址必须与当前页面同源");
+            }
+            onConn("connecting");
+            const Source = options.EventSourceImpl ?? globalThis.EventSource;
+            const source = new Source(url);
+            const seen = new Set();
+            const types = ["message", "chat.delta", "chat.settled", "task.updated", "approval.requested", "approval.resolved"];
+            const online = () => onConn("online");
+            const offline = () => onConn("offline");
+            function receive(event) {
+                const { data, lastEventId } = event;
+                if (lastEventId && seen.has(lastEventId))
+                    return;
+                let value;
+                try {
+                    value = JSON.parse(data);
+                }
+                catch {
+                    return;
+                }
+                if (!isMvpEvent(value))
+                    return;
+                if (lastEventId) {
+                    seen.add(lastEventId);
+                    if (seen.size > 512)
+                        seen.delete(seen.values().next().value);
+                }
+                onEvent(value);
+            }
+            source.addEventListener("open", online);
+            source.addEventListener("error", offline);
+            for (const type of types)
+                source.addEventListener(type, receive);
+            return () => {
+                source.removeEventListener("open", online);
+                source.removeEventListener("error", offline);
+                for (const type of types)
+                    source.removeEventListener(type, receive);
+                source.close();
+            };
+        },
+    };
+}
+//# sourceMappingURL=api-client.js.map
+
+},
+"./simulator.js": function(require, module, exports) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.createSimulatorClient = createSimulatorClient;
+function seed(at) {
+    function card(taskId, title, engine, status, first, summary, evidence = []) {
+        const createdAt = at - 60_000;
+        return {
+            taskId, title, goal: title, engine, status, summary, evidence, archived: false,
+            createdAt, updatedAt: at, timeline: [{ at: createdAt, text: first }, { at, text: summary }],
+        };
+    }
+    return {
+        messages: [
+            { messageId: "m-1", role: "router", text: "你好，我是 Holt。服务器巡检正在进行，周报已整理好，等你验收。", createdAt: at - 1000 },
+            { messageId: "m-2", role: "router", text: "导出接口已通过测试，推送分支并提交 PR 前需要你批准。", createdAt: at },
+        ],
+        tasks: [
+            card("t-101", "为导出接口提交 PR 并推送远端", "codex", "waiting_approval", "导出接口测试通过", "等待批准推送分支并提交 PR"),
+            card("t-102", "巡检云服务器磁盘与服务状态", "agy", "running", "根分区使用率 62%，磁盘空间充足", "正在检查关键服务的健康状态"),
+            card("t-103", "整理本周开发周报与踩坑摘要", "pi", "waiting_review", "已汇总本周提交记录", "周报与踩坑摘要已整理，等待验收", [
+                { kind: "file", label: "weekly-report.md", href: "./weekly-report.md" },
+                { kind: "pr", label: "PR #12", href: "./pull/12" },
+            ]),
+        ],
+        approvals: [{
+                approvalId: "ap-101", taskId: "t-101", riskLevel: "L2_EXTERNAL_WRITE",
+                actionSummary: "推送 feat/export 分支到 origin 并向 main 提交 PR",
+                impactDetails: "团队成员将看到代码变更，自动触发 CI，不会合并到主分支。",
+                status: "pending", createdAt: at,
+            }],
+    };
+}
+function route(text) {
+    if (/代码|测试|重构|接口|code|pr|test/i.test(text))
+        return "codex";
+    if (/巡检|网页|图|调研/.test(text))
+        return "agy";
+    return "pi";
+}
+function risk(text) {
+    if (/删除|生产|付款/.test(text))
+        return "L3_HIGH_SENSITIVE";
+    if (/强推|推送|发布|发群/.test(text))
+        return "L2_EXTERNAL_WRITE";
+}
+function quickReply(text) {
+    if (risk(text) || /帮我|实现|修复|巡检|部署|重构|写|查|跑|删|推送/.test(text))
+        return;
+    if (!/[?？]$|^(什么是|怎么|解释|区别|你好)/.test(text))
+        return;
+    if (/^你好/.test(text))
+        return "你好，我是 Holt。有什么想了解的？";
+    if (/审批/.test(text))
+        return "在审批面板查看操作和影响范围，批准后继续，拒绝时可以说明原因。";
+    return "我是 Holt。你可以在任务卡查看进度、调整方向或验收结果。";
+}
+function createSimulatorClient(options = {}) {
+    const now = options.now ?? Date.now;
+    let state = options.initial ? structuredClone(options.initial) : seed(now());
+    const responses = new Map();
+    const listeners = new Set();
+    function emit(event) {
+        for (const listener of listeners)
+            listener(structuredClone(event));
+    }
+    function requireTask(id, ...allowed) {
+        const task = state.tasks.find(t => t.taskId === id);
+        if (!task)
+            throw new Error("任务不存在: " + id);
+        if (!allowed.includes(task.status)) {
+            throw new Error("任务 " + id + " 当前状态为 " + task.status + "，需要 " + allowed.join(" / "));
+        }
+        return task;
+    }
+    function update(task, summary, timestamp) {
+        task.summary = summary;
+        task.updatedAt = timestamp;
+        task.timeline.push({ at: timestamp, text: summary });
+        emit({ type: "task.updated", task, timestamp });
+    }
+    function notice(text, timestamp, turnId = crypto.randomUUID(), spawnedTaskId) {
+        const message = {
+            messageId: crypto.randomUUID(), role: "router", text: text.replace(/\s+/g, " "), createdAt: timestamp,
+        };
+        if (spawnedTaskId)
+            message.spawnedTaskId = spawnedTaskId;
+        state.messages.push(message);
+        emit({ type: "chat.settled", turnId, message, timestamp });
+    }
+    function resolve(item, status, timestamp, reason) {
+        item.status = status;
+        item.decidedAt = timestamp;
+        if (reason !== undefined)
+            item.reason = reason;
+        emit({ type: "approval.resolved", approval: item, timestamp });
+    }
+    function clearPending(taskId, reason, at) {
+        for (const item of state.approvals) {
+            if (item.taskId === taskId && item.status === "pending")
+                resolve(item, "rejected", at, reason);
+        }
+    }
+    function finish(task, at, approved = false) {
+        task.status = "waiting_review";
+        const label = task.taskId + "-result.md";
+        task.evidence.push({ kind: "file", label, href: "./" + label });
+        update(task, approved ? "审批通过，已执行并提交结果，等待验收" : "已提交结果，等待验收", at);
+        notice("「" + task.title + "」已完成，请验收。", at);
+    }
+    return {
+        async getWorkspace() {
+            return structuredClone(state);
+        },
+        async sendChat({ messageId, text }) {
+            const previous = responses.get(messageId);
+            if (previous)
+                return structuredClone(previous);
+            text = text.trim();
+            if (!text)
+                throw new Error("消息不能为空");
+            const timestamp = now();
+            const turnId = crypto.randomUUID();
+            state.messages.push({ messageId, role: "user", text, createdAt: timestamp });
+            const reply = quickReply(text);
+            if (reply) {
+                const response = { accepted: true, turnId, action: "quick_reply", replyText: reply };
+                responses.set(messageId, response);
+                emit({ type: "chat.delta", turnId, delta: reply, timestamp });
+                notice(reply, timestamp, turnId);
+                return structuredClone(response);
+            }
+            const taskId = "t-" + crypto.randomUUID();
+            const engine = route(text);
+            const task = {
+                taskId, title: text.slice(0, 48), goal: text, engine, status: "running",
+                summary: "", timeline: [], evidence: [], archived: false, createdAt: timestamp, updatedAt: timestamp,
+            };
+            const replyText = "已交给 " + engine + " 处理，可在任务卡查看进度。";
+            const response = { accepted: true, turnId, action: "spawn_task", taskId, replyText };
+            responses.set(messageId, response);
+            state.tasks.push(task);
+            update(task, "已接收任务，正在分析需求", timestamp);
+            notice(replyText, timestamp, turnId, taskId);
+            return structuredClone(response);
+        },
+        async steerTask(taskId, { text, mode }) {
+            const task = requireTask(taskId, "running");
+            if (!text.trim())
+                throw new Error("指令不能为空");
+            update(task, (mode === "steer" ? "[立刻改向] " : "[排下一步] ") + text.trim(), now());
+        },
+        async stopTask(taskId) {
+            const task = requireTask(taskId, "queued", "running", "waiting_approval");
+            const at = now();
+            task.status = "cancelled";
+            clearPending(taskId, "任务已停止", at);
+            update(task, "任务已停止", at);
+        },
+        async reassignTask(taskId, { engine, note }) {
+            const task = requireTask(taskId, "queued", "running", "waiting_approval", "failed", "cancelled");
+            const at = now();
+            const from = task.engine;
+            task.engine = engine ?? (from === "codex" ? "agy" : "codex");
+            task.status = "running";
+            clearPending(taskId, "任务已改派", at);
+            update(task, "从 " + from + " 改派给 " + task.engine + (note ? "：" + note : ""), at);
+            notice("「" + task.title + "」已改派给 " + task.engine + "。", at);
+        },
+        async archiveTask(taskId) {
+            const task = requireTask(taskId, "waiting_review", "done", "failed", "cancelled");
+            if (task.status === "waiting_review")
+                task.status = "done";
+            task.archived = true;
+            update(task, "已归档", now());
+        },
+        async decideApproval(approvalId, { decision, reason }) {
+            const item = state.approvals.find(a => a.approvalId === approvalId);
+            if (!item)
+                throw new Error("审批不存在: " + approvalId);
+            if (item.status !== "pending")
+                throw new Error("审批已处理: " + approvalId);
+            const task = requireTask(item.taskId, "waiting_approval");
+            const at = now();
+            if (decision === "approve") {
+                resolve(item, "approved", at, reason);
+                finish(task, at, true);
+            }
+            else {
+                task.status = "running";
+                resolve(item, "rejected", at, reason);
+                update(task, "审批被拒，正在调整方案" + (reason ? "：" + reason : ""), at);
+            }
+        },
+        async advanceTask(taskId) {
+            const task = requireTask(taskId, "running");
+            const at = now();
+            const riskLevel = risk(task.goal);
+            if (!riskLevel || state.approvals.some(a => a.taskId === taskId && a.status === "approved")) {
+                return finish(task, at);
+            }
+            task.status = "waiting_approval";
+            const approval = {
+                approvalId: "ap-" + crypto.randomUUID(), taskId, riskLevel, actionSummary: task.goal,
+                impactDetails: riskLevel === "L3_HIGH_SENSITIVE"
+                    ? "可能造成数据丢失、生产服务中断或资金支出，请确认操作范围。"
+                    : "将写入外部系统，变更可能对其他人可见。",
+                status: "pending", createdAt: at,
+            };
+            state.approvals.push(approval);
+            emit({ type: "approval.requested", approval, timestamp: at });
+            update(task, "等待批准后继续执行", at);
+        },
+        subscribe(onEvent, onConn) {
+            listeners.add(onEvent);
+            onConn("online");
+            return () => { listeners.delete(onEvent); };
+        },
+        async reset() {
+            state = seed(now());
+            responses.clear();
+        },
+    };
+}
+//# sourceMappingURL=simulator.js.map
+
+},
+"./render.js": function(require, module, exports) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.esc = esc;
+exports.safeHref = safeHref;
+exports.sortTasksForTriage = sortTasksForTriage;
+exports.renderTopBar = renderTopBar;
+exports.renderChatPanel = renderChatPanel;
+exports.renderTaskPanel = renderTaskPanel;
+exports.renderApprovalPanel = renderApprovalPanel;
+function esc(value) {
+    return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+function safeHref(href) {
+    return href && /^https?:\/\/[^\s/\\]/i.test(href) && URL.canParse(href) ? href : undefined;
+}
+const priority = {
+    waiting_approval: 0, waiting_review: 1, running: 2, queued: 3, failed: 4, done: 5, cancelled: 6,
+};
+const labels = {
+    waiting_approval: "待审批", waiting_review: "待验收", running: "执行中", queued: "排队中",
+    failed: "失败", done: "已完成", cancelled: "已停止",
+};
+function sortTasksForTriage(tasks) {
+    return [...tasks].sort((a, b) => priority[a.status] - priority[b.status]
+        || b.updatedAt - a.updatedAt || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0));
+}
+function button(action, label, id = "", style = "", disabled = false) {
+    return `<button data-action="${action}" data-id="${esc(id)}" class="${style}"${disabled ? " disabled" : ""}>${esc(label)}</button>`;
+}
+function renderTopBar(s) {
+    const connection = { online: "在线", connecting: "连接中", offline: "离线" };
+    return `<header><b class="logo">H</b><strong>Holt</strong><span>工作台</span>
+    <span class="push ${s.conn}">● ${s.live ? "实时" : "本地模拟"} · ${connection[s.conn]}</span>
+    ${button("theme", s.theme === "light" ? "☾ 深色" : "☀ 浅色")}</header>
+    ${s.errorBanner ? `<aside role="alert">${esc(s.errorBanner)} ${button("dismiss", "关闭")}</aside>` : ""}
+    ${s.toast ? `<aside role="status">${esc(s.toast)}</aside>` : ""}`;
+}
+function renderChatPanel(s) {
+    return `<h2>Holt <small>对话</small></h2>
+    <div class="scroll" role="log">${s.snapshot.messages.map(m => `
+      <div class="message ${m.role}"><small>${m.role === "user" ? "你" : "Holt"}</small>
+        <p>${esc(m.text)}</p>${m.spawnedTaskId ? button("task", "查看任务 →", m.spawnedTaskId, "link") : ""}
+      </div>`).join("")}<p id="stream" ${s.streamingText ? "" : "hidden"}>${esc(s.streamingText)}</p></div>
+    <footer><div class="row">
+      ${button("prompt", "快速问答", "怎么审批任务？")}
+      ${button("prompt", "代码任务", "帮我为导出接口补充测试")}
+      ${button("prompt", "高风险任务", "模拟删除生产数据库中的过期记录")}
+    </div>
+    <div class="composer"><textarea data-field="chatDraft" aria-label="消息" placeholder="向 Holt 提问或交代任务…" rows="3">${esc(s.chatDraft)}</textarea>
+    <div class="row"><small>Shift + Enter 换行</small>
+      ${button("send", s.sending ? "发送中…" : "发送 ↑", "", "primary push", s.sending)}
+    </div></div></footer>`;
+}
+function taskCard(s, task) {
+    const { taskId: id, status } = task;
+    const open = s.expandedTimelines.has(id);
+    const approval = s.snapshot.approvals.find(a => a.taskId === id && a.status === "pending");
+    const running = status === "running";
+    const stoppable = running || status === "queued" || status === "waiting_approval";
+    const retry = status === "failed" || status === "cancelled";
+    const action = (key, text, style = "") => button(key, text, id, style, s.busy);
+    const steer = running && s.steerTaskId === id;
+    const reassign = (stoppable || retry) && s.reassignTaskId === id;
+    return `<article data-task="${esc(id)}" class="${s.highlightTaskId === id ? "highlight" : ""}">
+    <div class="row"><span class="pill ${status}">${labels[status]}</span><code>${esc(task.engine)}</code>
+      ${approval ? button("approval", "前往审批 →", approval.approvalId, "push link") : ""}
+    </div>
+    <h3>${esc(task.title)}</h3><p class="summary" title="${esc(task.summary)}">${esc(task.summary)}</p>
+    <div class="row evidence">${task.evidence.map(item => {
+        const url = safeHref(item.href);
+        return url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(item.label)} ↗</a>`
+            : `<span>${esc(item.label)}</span>`;
+    }).join("")}</div>
+    <div class="row controls">
+      <button class="plain" data-action="timeline" data-id="${esc(id)}" aria-expanded="${open}">${open ? "▾" : "▸"} 时间线 · ${task.timeline.length}</button>
+      ${task.archived ? "" : `
+        ${running ? action("steer", "插话") : ""}
+        ${stoppable ? action("stop", "停止", "danger") : ""}
+        ${stoppable || retry ? action("reassign", "退回重派") : ""}
+        ${!stoppable ? action("archive", "验收归档", "primary") : ""}
+        ${running && !s.live ? action("advance", "推进下一步", "link") : ""}`}
+    </div>
+    ${steer ? `<div class="editor">
+      <div class="row">${button("mode", "立即改向", "steer", s.steerMode === "steer" ? "selected" : "")}
+      ${button("mode", "排下一步", "followup", s.steerMode === "followup" ? "selected" : "")}</div>
+      <textarea data-field="steerDraft" aria-label="插话指令" placeholder="仅发送给此任务">${esc(s.steerDraft)}</textarea>
+      ${action("submitSteer", "发送指令", "primary")} ${action("steer", "取消")}</div>` : ""}
+    ${reassign ? `<div class="editor">
+      <select data-field="reassignEngine" aria-label="执行引擎">
+        ${["", "codex", "agy", "pi"].map(e => `<option value="${e}"${e === s.reassignEngine ? " selected" : ""}>${e || "自动选择引擎"}</option>`).join("")}
+      </select>
+      <textarea data-field="reassignNote" aria-label="重派备注" placeholder="重派备注（可选）">${esc(s.reassignNote)}</textarea>
+      ${action("submitReassign", "确认重派", "primary")} ${action("reassign", "取消")}</div>` : ""}
+    ${open ? `<ol>${task.timeline.map(entry => `<li><time>${new Date(entry.at).toLocaleTimeString("zh-CN")}</time> ${esc(entry.text)}</li>`).join("")}</ol>` : ""}
+  </article>`;
+}
+function renderTaskPanel(s) {
+    const tasks = s.snapshot.tasks;
+    const active = tasks.filter(t => !t.archived).length;
+    const archived = s.taskTab === "archived";
+    const visible = sortTasksForTriage(tasks.filter(t => t.archived === archived));
+    return `<h2>任务收件箱 <span class="push tabs">
+    ${button("tab", "当前 " + active, "active", archived ? "" : "selected")}
+    ${button("tab", "归档 " + (tasks.length - active), "archived", archived ? "selected" : "")}
+    </span></h2><div class="scroll">${visible.map(t => taskCard(s, t)).join("") ||
+        `<p class="empty">${archived ? "暂无归档任务" : "暂无任务，向 Holt 交代一项工作吧"}</p>`}</div>`;
+}
+function renderApprovalPanel(s) {
+    const pending = s.snapshot.approvals.filter(a => a.status === "pending");
+    const history = s.snapshot.approvals.filter(a => a.status !== "pending")
+        .sort((a, b) => (b.decidedAt ?? 0) - (a.decidedAt ?? 0));
+    return `<h2>审批台 <small class="pill ${pending.length ? "waiting_approval" : ""}">${pending.length} 待处理</small></h2>
+    <div class="scroll">${pending.map(a => {
+        const id = a.approvalId;
+        const high = a.riskLevel.startsWith("L3");
+        return `<article data-approval="${esc(id)}" class="risk ${high ? "high" : ""} ${s.highlightApprovalId === id ? "highlight" : ""}">
+        <div class="row"><span class="pill ${high ? "failed" : "waiting_approval"}">${esc(a.riskLevel.slice(0, 2))} · ${high ? "高风险" : "需确认"}</span>
+        ${button("task", "查看任务 →", a.taskId, "push link")}</div>
+        <h3>${esc(a.actionSummary)}</h3><p>${esc(a.impactDetails)}</p>
+        <input data-field="reason" data-id="${esc(id)}" aria-label="拒绝原因" placeholder="拒绝原因（可选）" value="${esc(s.approvalReasons.get(id) ?? "")}">
+        <div class="row">${button("approve", "批准本次", id, "primary", s.busy)}
+        ${button("reject", "拒绝", id, "danger", s.busy)}</div>
+      </article>`;
+    }).join("") || '<p class="empty">暂无待处理审批</p>'}
+    <button class="plain" data-action="history" aria-expanded="${s.showResolvedApprovals}">${s.showResolvedApprovals ? "▾" : "▸"} 审批记录 · ${history.length}</button>
+    ${s.showResolvedApprovals ? history.map(a => `<div class="record">
+      ${button("task", a.status === "approved" ? "已批准 ↗" : "已拒绝 ↗", a.taskId, "link")}
+      ${esc(a.actionSummary)}${a.reason ? `<p>${esc(a.reason)}</p>` : ""}</div>`).join("") : ""}
+    </div>`;
+}
+//# sourceMappingURL=render.js.map
+
+}
+  };
+  const cache = new Map();
+  function load(id) {
+    if (cache.has(id)) return cache.get(id).exports;
+    const module = { exports: {} };
+    cache.set(id, module);
+    factories[id](load, module, module.exports);
+    return module.exports;
+  }
+  load("./main.js");
+})();</script>
+</body>
+</html>
