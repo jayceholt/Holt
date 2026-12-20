@@ -10,7 +10,10 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && node packages/web/build.mjs",
+    "web": "npm run build:web && node packages/web/serve.mjs",
+    "build:web": "tsc -b packages/web && node packages/web/build.mjs",
+    "export:web": "tsc -b packages/web && node packages/web/build.mjs --export",
     "typecheck": "tsc -b --emitDeclarationOnly",
     "clean": "tsc -b --clean",
     "test": "npm run build && node --test packages/*/dist/**/*.test.js",

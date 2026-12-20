@@ -1,0 +1,2734 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-h4Ryay6gcIfIfkTC2ZCBzIiMWwJ8NfUTcXtEOFCJHD4='; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Holt · 工作台</title>
+<style>:root {
+  color-scheme:light dark;
+  --paper:light-dark(#fefefe,#1c1c1e); --side:light-dark(#f5f5f6,#151516); --selected:light-dark(#e9e9eb,#303032);
+  --ink:light-dark(#202124,#f0f0f2); --mid:light-dark(#57595e,#bfc0c5); --soft:light-dark(#74767d,#a4a5ab);
+  --edge:light-dark(#e1e1e4,#39393c); --faint:light-dark(#ededee,#303033); --hover:light-dark(#f5f5f6,#27272a);
+  --blue:light-dark(#1266d5,#82baff);--tint:light-dark(#ecf4ff,#1b314c); --strong:light-dark(#39393c,#d5d5d6);
+  --green:light-dark(#187958,#65d4a0);--mint:light-dark(#eaf8f0,#16372b);
+  --amber:light-dark(#a66010,#ffc474);--sand:light-dark(#fff4de,#403221);
+  --purple:light-dark(#7955ca,#bc9aef);--lilac:light-dark(#f2efff,#322748);
+  --red:light-dark(#c53a33,#fe948c);--rose:light-dark(#fff0f0,#3e2726);
+  --shadow:0 8px 28px #18191b0b,0 2px 6px #18191b08,0 1px 2px #18191b06;
+  --rail:clamp(224px,18vw,268px);--pad:clamp(32px,5vw,100px);--max:986px;
+  --ease:cubic-bezier(.2,.75,.3,1);
+  color:var(--ink);background:var(--paper);
+  font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+:root[data-theme=dark]{color-scheme:dark}
+:root[data-theme=light]{color-scheme:light}
+* {box-sizing:border-box}
+body,h1,h2,h3,h4,p,ul,ol,pre,figure {margin:0}
+body {overflow:hidden; -webkit-font-smoothing:antialiased}
+button,input,textarea,select {font:inherit;color:inherit}
+button {display:inline-flex;align-items:center;justify-content:center;gap:8px;background:none;border:0;padding:0;cursor:pointer;text-align:inherit;line-height:1.4;transition:background .16s,color .16s,box-shadow .16s,border-color .16s}
+button:disabled {opacity:.48;cursor:not-allowed}
+button:focus-visible,a:focus-visible,summary:focus-visible {outline:3px solid var(--blue);outline-offset:2px}
+input,textarea,select {max-width:100%;min-width:0;outline-color:var(--blue)}
+input::placeholder,textarea::placeholder {color:var(--soft);opacity:.9}
+a {color:var(--blue)}
+svg {display:block;flex-shrink:0}
+svg.ico {width:18px;height:18px;stroke-width:1.8}
+svg.sm {width:15px;height:15px}
+svg.lg {width:21px;height:21px}
+svg.xl {width:24px;height:24px}
+strong,b,h2,h3,h4 {font-weight:600}
+h1 {font-size:29px;letter-spacing:-.9px;line-height:1.35;font-weight:650}
+h2 {font-size:18px;letter-spacing:-.3px;line-height:1.45}
+h3 {font-size:16px;line-height:1.5}
+small,.small {font-size:12px}
+.muted {color:var(--soft)}
+.quiet {color:var(--mid)}
+.blue {color:var(--blue)}
+.grow {flex:1;min-width:0}
+.row {display:flex;align-items:center;gap:10px;min-width:0}
+.spread {justify-content:space-between}
+.wrap {flex-wrap:wrap}
+.stack {display:flex;flex-direction:column;gap:14px;min-width:0}
+.clip {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.flow {white-space:pre-wrap;overflow-wrap:anywhere}
+.spacer {flex:1}
+.hide,[hidden] {display:none!important}
+.icobtn {color:var(--mid);height:34px;width:34px;border-radius:9px;flex:none}
+.icobtn:hover,.ghost:hover,.history button:hover,.nav:hover {background:var(--hover);color:var(--ink)}
+.plain,.primary,.danger,.ghost {padding:9px 15px;min-height:38px;font-size:13px;border-radius:10px;font-weight:550}
+.plain {border:1px solid var(--edge);color:var(--mid);background:var(--paper);box-shadow:0 1px 2px #14265308}
+.plain:hover {background:var(--hover);border-color:color-mix(in srgb,var(--soft) 36%,var(--edge));color:var(--ink)}
+.primary,.send {color:var(--paper);background:var(--ink);box-shadow:0 1px 2px #0001}
+.primary:hover,.send:hover {background:var(--strong)}
+.danger {background:#c33a42;color:white}
+.danger:hover {background:#a9202b}
+.ghost {color:var(--mid)}
+.neg {color:var(--red)}
+.mini {padding:6px 10px;min-height:32px;gap:6px;border-radius:8px;font-size:13px}
+.link {font-size:13px;color:var(--soft);gap:4px}
+.link:hover {color:var(--blue)}
+.link svg {transition:transform .18s}
+.link:hover svg {transform:translateX(2px)}
+.dot {display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.dot.on {background:#1bbc89}
+.dot.off {background:var(--soft);opacity:.66}
+.count {border-radius:6px;padding:1px 6px;min-width:20px;text-align:center;font:600 12px/18px "Segoe UI",sans-serif;color:var(--amber);background:light-dark(#ffedca,#513c22)}
+.unit {width:100%;text-align:left}
+.section-gap {margin-top:30px}
+.line {height:1px;background:var(--edge)}
+.box {border:1px solid var(--edge);background:var(--paper);border-radius:14px;overflow:hidden;box-shadow:0 1px 4px #18181b05}
+.inset {padding:20px}
+.mono,pre,code {font:12px/1.65 "Cascadia Code",Consolas,"SFMono-Regular",monospace;overflow-wrap:anywhere}
+pre {padding:14px;background:var(--side);color:var(--mid);white-space:pre-wrap;border-radius:10px}
+code {background:var(--hover);color:var(--mid);padding:2px 5px;border-radius:5px}
+:where(button,div,span,p,h1,h2,h3,h4) {overflow-wrap:anywhere}
+::selection {background:#8eaffd55}
+* {scrollbar-color:color-mix(in srgb,var(--soft) 30%,transparent) transparent;scrollbar-width:thin}
+
+
+button:active:not(:disabled){scale:.988}
+button{transition:background-color .15s,color .15s,border-color .16s,scale .16s var(--ease),box-shadow .16s}
+kbd{line-height:1.3;color:var(--soft);font-family:inherit;font-size:12px;letter-spacing:.15px;white-space:nowrap}
+:focus-visible{outline-offset:2px}
+#holt{height:100vh;height:100dvh;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);transition:grid-template-columns .26s var(--ease)}
+#sidebar{overflow:hidden;background:var(--side);border-right:1px solid var(--edge);position:relative}
+.side-wrap{width:var(--rail);display:flex;flex-direction:column;height:100%;padding:0 15px 12px;overflow:auto}
+.brand{height:76px;display:flex;align-items:center;justify-content:space-between;padding:0 3px 0 9px;flex:none}
+.wordmark{gap:9px;font-weight:670;font-size:24px;letter-spacing:-1px;color:var(--ink);line-height:1}
+.logo{width:32px;height:32px;flex:none}
+.wordmark .logo{transition:transform .5s var(--ease)}
+.wordmark:hover .logo{transform:rotate(-7deg)}
+.lookup{display:flex;gap:9px;padding:0 11px;justify-content:flex-start;background:light-dark(#eaeaec,#262628);color:var(--soft);font-size:13px;border:1px solid light-dark(#e5e5e7,#303032);width:100%;height:36px;border-radius:10px;text-align:left;margin-bottom:14px;flex:none}
+.lookup:hover{background:var(--edge)}
+.lookup svg{width:16px;height:16px}
+.lookup kbd{font-size:11px}
+.navset{display:grid;gap:3px}
+.nav,.history .recent{width:100%;height:41px;gap:11px;justify-content:flex-start;text-align:left;padding:0 10px;border-radius:9px;font-size:14px;font-weight:500}
+.nav .grow{white-space:nowrap;overflow:hidden}
+.nav:hover,.history .recent:hover,#sidebar .icobtn:hover,.profile:hover{background:var(--selected)}
+.nav.active,.nav.active:hover,.history .recent.active{background:light-dark(#e5e5e8,#323235);font-weight:600}
+.nav .number{color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
+.nav .count{background:var(--paper);color:var(--amber);border-radius:9px}
+.nav-new{margin:0 0 9px;height:39px;flex:none;border:1px solid var(--edge);background:var(--paper);box-shadow:0 1px 3px #00000008}
+.nav-new svg{margin:0 2px}
+.nav-symbol{display:grid;place-items:center;width:22px;height:22px;flex:none;border-radius:6px;background:linear-gradient(180deg,var(--top),var(--base));color:#fff;box-shadow:inset 0 0 0 .65px #10133c16,inset 0 1.5px 1px #ffffff66,0 1px 2px #1008251a}
+.nav-symbol svg{width:15px;height:15px;stroke-width:2.05;filter:drop-shadow(0 1px 1px #0001)}
+.nav-symbol.home{--top:#50acff;--base:#1374ee}
+.nav-symbol.tasks{--top:#a28afc;--base:#7055de}
+.nav-symbol.shield{--top:#ffb44d;--base:#f38918}
+.nav-symbol.pc{--top:#8596a7;--base:#566575}
+.nav-symbol.folder{--top:#4acaaa;--base:#12a68e}
+.history{margin-top:25px;padding-top:17px;border-top:1px solid var(--edge);overflow:auto;flex:1 0 105px}
+.history-label{color:var(--soft);font-size:12px;letter-spacing:.2px;margin:0 4px 6px 11px}
+.history-label .icobtn{width:25px;height:25px;color:var(--soft)}
+.history-label svg{width:16px}
+.history .recent{font-weight:400;margin:2px 0;height:36px;color:var(--mid);font-size:13px;gap:9px}
+.history .recent svg{width:15px;color:var(--soft)}
+.history .recent.active{color:var(--ink)}
+.history .recent .dot{margin-left:auto;width:6px;height:6px}
+.profile-area{margin-top:auto;padding-top:22px}
+.profile{display:flex;gap:11px;padding:10px 8px;border-radius:11px;text-align:left;width:100%;justify-content:flex-start}
+.profile b{display:block;font-size:14px;font-weight:600}
+.profile small{font-size:12px;color:var(--soft);margin-top:1px}
+.profile>svg{color:var(--soft)}
+.avatar{width:33px;height:33px;border-radius:50%;background:linear-gradient(125deg,#4d535e,#1b1e23);color:#fff;font:550 16px/33px "Segoe UI",sans-serif;text-align:center;box-shadow:inset 0 0 1px #0004;flex:none}
+#stage{min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}
+#bar{height:60px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 clamp(20px,2.4vw,42px);gap:10px;z-index:3}
+.page-title{font-size:14px;font-weight:560}
+.bar-tools{gap:5px;flex:none}
+.bar-tools .icobtn{color:var(--soft)}
+.bar-tools .icobtn:hover{color:var(--ink)}
+.env{gap:7px;color:var(--mid);font-size:12px;padding:6px 9px;border-radius:8px}
+.env:hover{background:var(--hover)}
+.sep{width:1px;height:15px;background:var(--edge);margin:0 5px}
+.book{gap:7px;color:var(--mid);font-weight:500;padding:7px 9px;min-height:32px;font-size:13px}
+.bar-menu{display:none}
+#main{position:relative;flex:1;overflow:auto;overscroll-behavior:contain;min-width:0;isolation:isolate;scroll-padding-bottom:20px}
+.page{width:calc(100% - 2 * var(--pad));max-width:var(--max);margin:0 auto;padding:36px 0 54px}
+.pagehead{margin-bottom:26px}
+.pagehead p{font-size:14px;color:var(--soft);margin-top:7px}
+.back{margin-bottom:18px}
+#main.enter>.page{animation:arrive .28s var(--ease)}
+@keyframes arrive{from{opacity:0;transform:translateY(5px)}}
+@media(min-width:981px){
+  #holt.compact{grid-template-columns:0 minmax(0,1fr)}
+  .compact #sidebar{visibility:hidden}
+  .compact .bar-menu{display:inline-flex}
+}
+.page.home{max-width:900px;padding-top:clamp(42px,8vh,108px)}
+.greeting{margin-bottom:25px}
+.greeting h1{font-size:clamp(31px,2.5vw,38px);font-weight:625;letter-spacing:-1.1px;line-height:1.35}
+.greeting .date{color:var(--soft);font-size:13px;white-space:nowrap}
+.composer{background:var(--paper);border:1px solid light-dark(#dadadd,#424245);border-radius:21px;box-shadow:var(--shadow);transition:box-shadow .23s,border-color .23s;padding:19px 15px 14px 19px;position:relative;min-width:0}
+.composer:focus-within,.composer.drag{border-color:light-dark(#b5b6be,#68686c);box-shadow:0 8px 30px #22262f10,0 2px 6px #21222808,0 0 0 2px #8882}
+.composer textarea{outline:none;background:none;display:block;width:100%;padding:0 3px;margin:0 0 10px;font-size:16px;border:none;resize:none;height:66px;max-height:185px;line-height:1.65;caret-color:var(--ink)}
+.composer textarea::placeholder{color:light-dark(#929298,#929298)}
+.compose-foot{gap:5px;font-size:13px}
+.compose-foot .icobtn{margin-left:-4px;width:34px;height:34px;border:1px solid var(--edge);border-radius:50%;color:var(--ink)}
+.send{width:36px;height:36px;border-radius:50%;flex:none}
+.send svg{stroke-width:2.3}
+.modepick{color:var(--mid);padding:7px 9px;gap:7px;max-width:calc(100% - 80px);font-size:13px;font-weight:500}
+.modepick .chev{color:var(--soft);width:14px}
+.picks{display:flex;flex-wrap:wrap;gap:7px}
+.pill{display:inline-flex;align-items:center;gap:6px;background:var(--hover);border:1px solid var(--edge);border-radius:8px;color:var(--mid);padding:4px 7px;font-size:12px;max-width:100%;margin-bottom:11px}
+.pill.target{background:var(--tint);color:var(--blue);border-color:transparent}
+.pill button{padding:2px}
+.shortcuts{margin:17px 0 0;gap:9px}
+.shortcut{color:var(--mid);font-size:13px;gap:7px;border:1px solid var(--edge);border-radius:20px;padding:8px 14px;background:var(--paper)}
+.shortcut:hover{background:var(--hover);color:var(--ink);border-color:color-mix(in srgb,var(--edge) 70%,var(--soft))}
+.shortcut svg{width:16px;height:16px}
+.section-head{margin:0 0 15px}
+.section-head h2{font-size:17px}
+.feed{margin-top:clamp(36px,6vh,69px)}
+.feed .section-head{margin-bottom:12px}
+.unit{display:flex;gap:13px;align-items:center;justify-content:flex-start;padding:16px 19px;position:relative;min-width:0;font-size:14px;line-height:1.45}
+.unit+.unit:before{content:"";position:absolute;left:19px;right:19px;height:1px;background:var(--faint);top:0}
+.unit:hover{background:var(--hover)}
+.unit b{font-size:14px;font-weight:550}
+.unit small{display:flex;align-items:center;gap:6px;color:var(--soft);margin-top:4px;font-size:12.5px}
+.unit small .clip{max-width:100%}
+.tile{flex:none;display:grid;place-items:center;width:39px;height:39px;border-radius:11px;background:var(--hover);color:var(--mid)}
+.tile.purple{background:var(--lilac);color:var(--purple)}
+.tile.green{background:var(--mint);color:var(--green)}
+.tile.gold{background:var(--sand);color:var(--amber)}
+.tile.gray{background:var(--hover);color:var(--mid)}
+.state{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:12px;font-weight:500;padding:5px 9px;border-radius:8px;white-space:nowrap;line-height:1.35;color:var(--soft);background:var(--hover);flex:none}
+.running,.queued{color:var(--blue)}
+.waiting_approval{color:var(--amber)}
+.done{color:var(--green)}
+.failed{color:var(--red)}
+.state.running,.state.queued{background:var(--tint)}
+.state.waiting_approval{background:var(--sand)}
+.state.done{background:var(--mint)}
+.state.failed{background:var(--rose)}
+.state svg{width:14px;height:14px;stroke-width:2}
+.spin{animation:spin 2.5s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.live{display:inline-flex;gap:6px;font-size:12px;align-items:center;color:var(--green);white-space:nowrap}
+.live.offline{color:var(--soft)}
+.live.degraded{color:var(--amber)}
+.file-name{max-width:100%;overflow-wrap:anywhere}
+
+/* Task list, conversation and reference pages */
+.fields {gap:12px;margin:0 0 18px}
+.field {display:flex;align-items:center;gap:9px;background:var(--paper);border:1px solid var(--edge);border-radius:10px;min-height:39px;padding:8px 12px;font-size:14px;line-height:1.5;color:var(--ink);width:100%;min-width:0}
+.field:focus-within {border-color:var(--blue)}
+.field svg {color:var(--soft)}
+.field input {padding:0;flex:1;background:none;outline:none;border:0;min-width:0}
+.field.search {max-width:300px}
+label.form {display:grid;gap:6px;font-size:13px;font-weight:580}
+label.form .field {font-weight:400}
+textarea.field {resize:vertical}
+.tabs {display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:4px;border-radius:11px;background:var(--selected);max-width:100%}
+.tabs button {border-radius:8px;min-height:32px;line-height:1.3;padding:6px 13px;font-size:13px;color:var(--mid);font-weight:500}
+.tabs button[aria-pressed=true] {color:var(--ink);font-weight:600;background:var(--paper);box-shadow:0 1px 5px #17244717,0 0 0 1px #17244705}
+.tabs button:not([aria-pressed=true]):hover {color:var(--blue)}
+.zero {padding:45px 20px;display:grid;justify-items:center;text-align:center;gap:10px;color:var(--soft)}
+.zero h3 {color:var(--ink)}
+.zero p {max-width:420px;font-size:13px}
+.zero .tile {margin-bottom:4px}
+button.box:hover {background:var(--hover);border-color:color-mix(in srgb,var(--blue) 28%,var(--edge))}
+.chip {display:inline-flex;padding:4px 9px;border-radius:6px;background:var(--side);font-size:12px;color:var(--mid);border:1px solid var(--faint);white-space:nowrap}
+.decisions {margin:30px 0 14px}
+.note {padding:13px 16px;border-radius:11px;background:var(--side);font-size:13px;line-height:1.75;color:var(--mid)}
+.note.warn {background:var(--sand);color:var(--amber)}
+.note.info {background:var(--tint);color:var(--blue)}
+.chat {display:flex;flex-direction:column;min-height:100%;max-width:825px;padding:0;margin:0 auto}
+.chat.empty {justify-content:center;padding:45px 0}
+.chat.empty .logo {height:42px;width:42px}
+.chat.empty h1 {margin:17px 0 24px}
+.chat.empty .suggestion {margin-top:28px}
+.chat .messages {padding:34px 0 10px;display:flex;flex-direction:column;gap:26px;flex:1}
+.chatfoot {position:sticky;bottom:0;padding:18px 0 16px;background:linear-gradient(transparent 0,var(--paper) 20px);margin-top:12px}
+.chatfoot textarea {height:53px}
+.chat .chat-hint {margin:12px 0 0;text-align:center;color:var(--soft);font-size:12px}
+.bubble {background:var(--hover);padding:11px 16px;border-radius:18px;align-self:flex-end;max-width:86%;line-height:1.8;font-size:15px}
+.answer {display:flex;align-items:flex-start;gap:13px;padding:0 5px 0 0}
+.answer .logo {width:27px;height:27px}
+.answer p {font-size:15px;line-height:1.9;margin:5px 0 0}
+.answer b {font-size:15px}
+.response {margin-top:14px;max-width:595px}
+.response>.unit {padding-bottom:14px}
+.response .actions {border-top:1px solid var(--faint);padding:12px 17px;gap:8px}
+.response .current-step {padding:0 21px 15px;font-size:13px;color:var(--mid);white-space:pre-wrap;overflow-wrap:anywhere}
+.edition {font-size:12px;display:inline-flex;gap:5px;align-items:center;color:var(--blue);margin-bottom:4px}
+.btnrow {display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:9px}
+#sheet {position:fixed;inset:0;margin:auto;width:min(496px,calc(100vw - 32px));max-height:88vh;max-height:90dvh;background:var(--paper);color:var(--ink);border:none;border-radius:20px;padding:0;overflow:auto;box-shadow:0 18px 90px #16223730}
+#sheet[open] {display:flex;flex-direction:column;animation:pop .16s ease-out}
+#sheet.drawer {margin:0 0 0 auto;max-height:none;height:100%;width:min(520px,100vw);max-width:none;border-radius:20px 0 0 20px}
+#sheet.drawer[open] {animation:slide .2s ease-out}
+#sheet::backdrop {background:rgba(17,27,46,.28);backdrop-filter:blur(3px)}
+@keyframes pop {from {opacity:.5;transform:scale(.98) translateY(5px)}}
+@keyframes slide {from {transform:translateX(45px);opacity:.7}}
+.sheet-top {flex:none;position:sticky;top:0;padding:17px 23px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--faint);background:var(--paper);z-index:1}
+.sheet-top h2 {flex:1;font-size:17px}
+.sheet-content {padding:23px 25px;overflow:auto;flex:1;min-height:0}
+.sheet-bottom {flex:none;padding:16px 24px;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:9px;border-top:1px solid var(--faint);background:var(--paper)}
+.sheet-content .tools {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sheet-content h3 {font-size:15px;margin-bottom:11px}
+.sheet-content .item-title {font-size:21px;font-weight:650;margin:13px 0 7px;line-height:1.45}
+.sheet-content .block {margin-top:25px}
+.sheet-content .info-line {margin:7px 0 0}
+.info-line {display:flex;gap:14px;align-items:baseline;color:var(--mid);font-size:13px}
+.info-line>span:first-child {flex:none;min-width:75px;color:var(--soft)}
+.opt {display:flex;gap:12px;padding:13px 12px;text-align:left;align-items:center;cursor:pointer;border-radius:12px;border:1px solid var(--edge)}
+.opt:has(input:checked) {border-color:var(--blue);background:var(--hover)}
+.opt input {accent-color:var(--blue);width:16px;height:16px}
+.opt small {display:block;color:var(--mid);margin-top:2px}
+.track {display:grid;gap:0;list-style:none;padding:2px 2px 0}
+.track li {display:flex;gap:14px;align-items:flex-start;position:relative;padding-bottom:17px;color:var(--mid);font-size:13px}
+.track li:last-child {padding:0;color:var(--ink)}
+.track li:before {display:block;position:relative;z-index:1;content:"";height:8px;width:8px;flex:none;border-radius:50%;background:var(--edge);margin:7px 0 0;box-shadow:0 0 0 3px var(--paper)}
+.track li:last-child:before {background:var(--blue);box-shadow:0 0 0 4px var(--hover)}
+.track li:not(:last-child):after {position:absolute;top:8px;bottom:-8px;width:1px;left:3px;background:var(--edge);content:""}
+.track time {margin-left:auto;white-space:nowrap;color:var(--soft);font-size:12px;line-height:1.8}
+.artifact {padding:12px;border-radius:10px;border:1px solid var(--edge);gap:11px;margin-top:7px}
+.artifact:hover {background:var(--side)}
+.approval {padding:16px;border-radius:12px;background:var(--sand);color:var(--amber);margin-top:20px}
+.approval p {font-size:13px;margin:7px 0 14px}
+.form-error {color:var(--red);font-size:13px}
+#toast {position:fixed;bottom:26px;left:50%;transform:translateX(-50%);max-width:90vw;background:var(--ink);color:var(--paper);font-size:13px;padding:12px 19px;border-radius:12px;box-shadow:var(--shadow);pointer-events:none;z-index:40}
+.reference {max-width:990px}
+.reference .pagehead {margin-bottom:22px}
+.reference .tabs {width:fit-content}
+.reference .section-head {margin:32px 0 15px}
+.reference p {line-height:1.8;color:var(--mid)}
+.reference h3 {margin:0 0 6px;font-size:15px}
+.feature {display:flex;align-items:flex-start;gap:15px;padding:18px 20px}
+.feature+.feature {border-top:1px solid var(--faint)}
+.feature h3 {margin-bottom:3px}
+.feature button {align-self:center;flex:none}
+summary {cursor:pointer;list-style:none}
+summary::-webkit-details-marker {display:none}
+details {padding:0 19px}
+details[open]>summary .arrow {transform:rotate(90deg)}
+details+details {border-top:1px solid var(--faint)}
+details>summary {display:flex;align-items:center;gap:10px;padding:16px 0;font-size:13px;line-height:1.5}
+details>summary strong {font-size:14px}
+details>summary .arrow {color:var(--soft)}
+details>summary:hover .arrow {color:var(--blue)}
+details .explain {padding:0 0 18px;display:grid;gap:11px;font-size:13px}
+.explain h4 {font-size:13px;margin:2px 0 0}
+.explain pre {margin-top:6px}
+.method {font:650 11px/18px "Cascadia Code",Consolas,monospace;background:var(--hover);color:var(--blue);border-radius:6px;min-width:48px;padding:3px 5px;text-align:center;flex:none}
+.method.get {color:var(--green);background:var(--mint)}
+.method.sse {color:var(--purple);background:var(--lilac)}
+.refrow {flex:1;display:grid;grid-template-columns:minmax(160px,1.2fr) minmax(110px,1fr);gap:10px;align-items:center;min-width:0}
+.refrow .mono {color:var(--mid);font-size:13px}
+
+/* Feed and interaction states */
+.pickdevice{font-size:13px;font-weight:450;padding:7px 10px;min-height:32px;margin-right:5px;color:var(--soft)}
+.availability{gap:7px;padding:7px 4px 7px 10px;border-radius:9px;font-size:13px;color:var(--mid)}
+.availability:hover{background:var(--hover)}
+.dot.on{background:#31b879;box-shadow:0 0 0 3px #23ac7515}
+.dot.off{background:#95969c;opacity:.9}
+.job,.job-content{display:flex;min-width:0;align-items:center;gap:18px;position:relative}
+.jobs{border-top:1px solid var(--edge)}
+.job{gap:12px;padding:0 4px;border-bottom:1px solid var(--faint);transition:background .18s}
+.job::before{content:"";position:absolute;inset:2px -12px;border-radius:11px;z-index:-1;transition:background-color .18s}
+.job:hover:before{background:var(--hover)}
+.job-content{text-align:left;flex:1;justify-content:flex-start;gap:14px;padding:16px 0}
+.job-icon{display:grid;place-items:center;flex:none;width:20px}
+.job-icon svg{width:19px;height:19px;stroke-width:1.85}
+.job-content b{font-size:15px;font-weight:580;letter-spacing:-.13px}
+.job-content small{display:block;color:var(--soft);font-size:12.5px;margin-top:5px}
+.executor{width:145px;font-size:13px;color:var(--mid)}
+.job time{width:78px;text-align:right;flex:none;font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums;pointer-events:none}
+.result,.review-link{display:inline-flex;align-items:center;justify-content:center;flex:none;white-space:nowrap;font-size:13px;width:80px}
+.review-link{background:var(--sand);border:1px solid color-mix(in srgb,var(--amber) 16%,transparent);color:var(--amber);padding:6px 6px 6px 10px;border-radius:9px;gap:3px;font-weight:560}
+.review-link:hover{border-color:var(--amber)}
+.review-link svg,.send svg{transition:transform .22s var(--ease)}
+.review-link:hover svg{transform:translateX(2px)}
+.send:hover svg:not(.spin){transform:translateY(-1.5px)}
+.tabs button[aria-pressed=true]{animation:tabIn .18s var(--ease)}
+@keyframes tabIn{from{transform:scale(.97);opacity:.65}}
+details[open]>.explain,.pill{animation:arrive .2s var(--ease)}
+.composer.drag{border-style:dashed;border-color:var(--blue)}
+.job:has(.review-link) .executor{margin-right:2px}
+.job-content:active{scale:1}
+.result.done,.result.cancelled{color:var(--soft)}
+.job-icon.cancelled{color:var(--soft)}
+.body-text{line-height:1.8;font-size:15px;margin-top:3px}
+.msg-copy{width:26px;height:26px;color:var(--soft)}
+.msg-copy svg{width:15px}
+.sheet-top h2{font-weight:600}
+.settings-line{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+#matches{margin:12px -5px 0}
+#matches .unit{padding:13px 9px;border-radius:9px}
+#matches .unit.selected{background:var(--hover);color:var(--ink)}
+#matches .unit:before{display:none}
+#matches .tile{width:32px;height:32px}
+#matches .unit small{margin-top:2px}
+#matches .unit b{font-weight:500}
+.pick.label{margin-top:7px;color:var(--soft);font-size:12px}
+.sheet-content .note{overflow-wrap:anywhere}
+#problem{display:flex;align-items:center;justify-content:center;gap:12px;background:var(--rose);color:var(--red);padding:9px 15px;font-size:13px;flex-wrap:wrap}
+.loading{color:var(--soft);text-align:center;padding:18vh 0}
+#stream{font-size:15px;line-height:1.8;padding:0 40px}
+#stream:after{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%;margin-left:6px;vertical-align:middle;animation:blink 1s ease-in-out infinite alternate}
+@keyframes blink{to{opacity:.22}}
+#toast{width:max-content;max-width:90vw}
+#shield{display:none}
+@media(max-width:1120px){
+ :root{--pad:4vw}
+ .job-content{gap:12px}
+ .executor{width:110px}
+}
+@media(max-width:980px){
+ #holt{display:block}
+ #stage{height:100%}
+ :root{--rail:255px;--pad:5vw}
+ .bar-menu{display:inline-flex}
+ #sidebar{position:absolute;inset:0 auto 0 0;z-index:10;width:var(--rail);display:none}
+ #holt.open #sidebar{display:block;animation:menu .19s var(--ease)}
+ @keyframes menu{from{transform:translateX(-25px);opacity:.45}}
+ #holt.open #shield{display:block;position:absolute;inset:0;z-index:9;background:#12131642;backdrop-filter:blur(2px)}
+ .bar-tools{gap:4px}
+ .page.home{padding-top:5vh}
+}
+@media(max-width:750px){
+ .job time{display:none}
+ .executor{width:92px}
+ .fields{align-items:stretch;flex-direction:column-reverse}
+ .field.search{max-width:none}
+ .tabs{width:fit-content}
+ .feature{padding:14px;gap:10px}
+ .feature .tile{display:none}
+ .refrow{display:flex;flex-direction:column;gap:3px;align-items:flex-start}
+ .page{padding-top:24px}
+ .page.home{padding-top:44px}
+}
+@media(max-width:560px){
+ #bar{height:55px;padding:0 12px 0 9px;gap:6px}
+ .bar-tools{gap:1px}
+ .page-title{font-size:14px}
+ .book{padding:8px;min-height:34px}
+ .book svg{width:17px;height:17px}
+ .book span,.sep,.bar-tools .reload{display:none}
+ .env{font-size:11px;gap:5px;padding:5px}
+ .page{padding-bottom:26px}
+ .page.home{padding-top:32px}
+ .greeting{margin-bottom:20px;gap:7px}
+ .greeting h1{font-size:26px;letter-spacing:-.7px}
+ .availability{padding:6px 0;gap:5px;font-size:12px}
+ .availability svg{width:13px}
+ .composer{padding:14px;border-radius:18px}
+ .composer textarea{padding-left:2px;height:62px;font-size:16px}
+ .composer textarea::placeholder{font-size:14px}
+ .compose-foot{gap:3px}
+ .compose-foot .icobtn{margin-left:0;width:32px;height:32px}
+ .compose-foot .pickdevice{display:none}
+ .send{width:36px;height:36px}
+ .shortcuts{margin-top:14px;gap:7px}
+ .shortcut{padding:8px 11px;font-size:12px;gap:5px}
+ .shortcut svg{width:14px;height:14px}
+ .feed{margin-top:36px}
+ .executor{display:none}
+ .job{padding:0}
+ .job-content{padding:15px 0;gap:10px}
+ .job-content b{font-size:14px}
+ .job-content small{font-size:12px}
+ .job-icon svg{width:17px;height:17px}
+ .result,.review-link{font-size:12px;width:64px}
+ .review-link{gap:2px;padding:6px 3px 6px 6px}
+ .unit{padding:15px 13px;gap:10px}
+ .tile{width:36px;height:36px;border-radius:10px}
+ .state{padding:5px 7px;font-size:11px;gap:4px}
+ .unit b{font-size:14px}
+ .section-head h2{font-size:16px}
+ .unit small{font-size:11.5px;gap:4px}
+ .box{border-radius:14px}
+ .section-head .link{font-size:12px}
+ .chat{padding:0}
+ .answer{padding-right:0;gap:8px}
+ .answer .logo{height:22px;width:22px}
+ .body-text,.bubble{font-size:14px}
+ .response{margin-left:-30px}
+ .response .actions{padding:11px}
+ .response .current-step{padding:0 13px 12px}
+ .sheet-content{padding:20px 17px}
+ .sheet-bottom,.sheet-top{padding:13px 16px}
+ #sheet.drawer{border-radius:0}
+ .pagehead{align-items:flex-start;flex-wrap:wrap;gap:14px}
+ .pagehead h1{font-size:24px}
+ .tabs button{padding:7px 10px;font-size:12px}
+ .feature{flex-wrap:wrap}
+ .feature .grow{flex:1 0 100%}
+ details{padding:0 13px}
+ details>summary{gap:7px}
+ .field{font-size:16px}
+ .info-line{gap:10px}
+ .sheet-bottom button{padding:9px 12px}
+}
+@media(max-width:390px){
+ .shortcut{padding:7px 8px}
+ .shortcuts{gap:5px}
+ .unit .state svg{display:none}
+ .unit{gap:8px;padding-left:11px;padding-right:11px}
+ .tabs{gap:2px}
+ .tabs button{padding:6px 8px}
+ .sheet-bottom{gap:6px}
+}
+@media(max-width:355px){
+ .env span,.shortcut svg,.availability svg{display:none}
+ .greeting h1{font-size:23px}
+ .unit .tile{width:30px;height:32px}
+ .unit .sm.muted{display:none}
+}
+@media(min-width:751px) and (max-height:810px) {
+ #bar{height:54px}
+ .page.home{padding-top:4.4vh}
+ .greeting{margin-bottom:21px}
+ .composer textarea{height:53px}
+ .feed{margin-top:36px}
+ .home .job-content{padding:13px 0}
+}
+@media(pointer:coarse){
+ .nav,.recent,.history .recent{min-height:44px}
+ .sheet-bottom button,.sheet-top button,.bar-tools .icobtn,.bar-menu{min-height:42px}
+ .shortcut{min-height:38px}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="holt">
+  <aside id="sidebar" aria-label="工作区导航"></aside>
+  <button id="shield" data-act="menu" aria-label="关闭导航" hidden></button>
+  <div id="stage">
+    <header id="bar"></header>
+    <div id="problem" role="alert" hidden></div>
+    <main id="main"><div class="loading" role="status">正在打开工作区…</div></main>
+  </div>
+  <dialog id="sheet" aria-labelledby="dialogTitle"></dialog>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <input id="upload" type="file" multiple hidden>
+</div>
+<script>(() => {
+  const modules = {"./main.js": (exports,require) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const demo_js_1 = require("./demo.js");
+const http_js_1 = require("./http.js");
+const art_js_1 = require("./art.js");
+const guide_js_1 = require("./guide.js");
+const library_js_1 = require("./library.js");
+const details_js_1 = require("./details.js");
+const panels_js_1 = require("./panels.js");
+const ui_js_1 = require("./ui.js");
+const el = (id) => document.getElementById(id);
+const app = el("holt"), main = el("main"), sheet = el("sheet"), bar = el("bar");
+const live = location.protocol.startsWith("http") && new URLSearchParams(location.search).get("mode") === "live";
+const who = live ? "self" : "jayceholt";
+const records = [];
+const log = (method, path, request, result) => {
+    records.unshift({ method, path, request: live ? null : request, result, at: Date.now() });
+    if (records.length > 80)
+        records.pop();
+};
+const STORAGE = "holt:web:demo:1";
+const store = (name, value, session = false) => {
+    try {
+        const target = session ? sessionStorage : localStorage;
+        if (value === undefined)
+            return target.getItem(name);
+        if (value === "")
+            target.removeItem(name);
+        else
+            target.setItem(name, value);
+        return value;
+    }
+    catch {
+        return null;
+    }
+};
+let remember = store("holt:remember") === "yes";
+let noticeTimer = 0;
+function toast(text) {
+    const box = el("toast");
+    box.textContent = text;
+    box.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = window.setTimeout(() => box.hidden = true, 3100);
+}
+const restored = () => {
+    try {
+        const raw = store(STORAGE, undefined, !remember);
+        if (!raw)
+            return;
+        const result = JSON.parse(raw);
+        if ((0, http_js_1.isWorkspace)(result))
+            return result;
+    }
+    catch { }
+    toast("无法读取旧记录，已恢复初始演示。");
+};
+const client = live ? (0, http_js_1.createHttpClient)(log) : (0, demo_js_1.createDemoClient)(log, restored());
+const ctx = {
+    live, page: "home", id: "", draft: (0, ui_js_1.fresh)(), query: "", filter: "all", db: { tasks: [], nodes: [], sessions: [], approvals: [] },
+    conn: "connecting", theme: "system", sending: false, pins: [], names: new Map(),
+};
+const prefsKey = "holt:ui:" + (live ? "live" : "demo");
+try {
+    const saved = JSON.parse(store(prefsKey) || "{}");
+    if (Array.isArray(saved.pins))
+        ctx.pins = saved.pins.filter((p) => typeof p === "string");
+    if (Array.isArray(saved.names))
+        ctx.names = new Map(saved.names.filter((p) => Array.isArray(p) && p.length === 2 && p.every(s => typeof s === "string")));
+}
+catch { }
+function saveNames() {
+    store(prefsKey, JSON.stringify({ pins: ctx.pins, names: [...ctx.names] }));
+}
+function save() {
+    if (live)
+        return;
+    if (store(STORAGE, JSON.stringify(ctx.db), !remember) == null)
+        toast("当前浏览器未能保存进度，本页仍可继续使用。");
+}
+function theme(value) {
+    ctx.theme = value === "light" || value === "dark" ? value : "system";
+    document.documentElement.dataset.theme = ctx.theme;
+    store("holt:theme", ctx.theme);
+    bar.innerHTML = (0, ui_js_1.header)(ctx);
+}
+theme(store("holt:theme") || "system");
+const drafts = new Map();
+const streams = new Map();
+const editors = ["home", "chat"];
+const draftId = () => ctx.page === "home" ? "home" : "chat/" + ctx.id;
+const session = (id) => ctx.db.sessions.find(s => s.sessionId === id);
+const findTask = (id) => ctx.db.tasks.find(t => t.taskId === id);
+const approval = (id) => ctx.db.approvals.find(a => a.approvalId === id);
+let helpTab = "guide", dialogType = "", dialogId = "", selected = 0, working = false, loaded = false;
+let artifact;
+let undoArtifact;
+const noMatch = () => toast("记录已变化，请刷新后重试。");
+const input = () => el("compose");
+function expand() {
+    const field = input();
+    if (!field)
+        return;
+    field.style.height = "";
+    if (field.value)
+        field.style.height = Math.min(185, Math.max(field.offsetHeight, field.scrollHeight)) + "px";
+}
+function focusDraft() {
+    const field = input();
+    if (!field)
+        return;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(field.value.length, field.value.length);
+}
+function drawStream() {
+    const container = el("stream");
+    if (!container)
+        return;
+    const end = main.scrollHeight - main.clientHeight - main.scrollTop < 70;
+    const text = [...streams.values()].filter(x => x.sid === ctx.id).map(x => x.text).join("\n\n");
+    container.textContent = text;
+    container.hidden = !text;
+    if (end)
+        main.scrollTop = main.scrollHeight;
+}
+function render(next = false) {
+    const pos = main.scrollTop, bottom = main.scrollHeight - pos - main.clientHeight < 64;
+    const field = document.activeElement;
+    const textInput = field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement ? field : null;
+    const cursor = textInput && main.contains(textInput) ? [textInput.selectionStart, textInput.selectionEnd] : null;
+    const before = el("sidebar").querySelector(".history")?.scrollTop || 0;
+    el("sidebar").innerHTML = (0, ui_js_1.sidebar)(ctx);
+    el("sidebar").querySelector(".history").scrollTop = before;
+    bar.innerHTML = (0, ui_js_1.header)(ctx);
+    const { page, db, query, filter } = ctx;
+    document.title = "Holt · " + (page === "chat" && session(ctx.id) ? (0, ui_js_1.sessionName)(ctx, session(ctx.id)) : ui_js_1.titles[page]);
+    const views = {
+        home: () => (0, ui_js_1.home)(ctx), chat: () => (0, ui_js_1.conversation)(ctx), tasks: () => (0, ui_js_1.tasks)(ctx),
+        devices: () => (0, library_js_1.devices)(db), approvals: () => (0, library_js_1.approvals)(db, filter),
+        files: () => (0, library_js_1.files)(db, query), docs: () => (0, guide_js_1.guide)(helpTab, records, live)
+    };
+    main.classList.remove("enter");
+    main.innerHTML = views[page]();
+    if (next)
+        main.classList.add("enter");
+    expand();
+    drawStream();
+    main.scrollTop = page === "chat" && (next || bottom) ? main.scrollHeight : next ? 0 : pos;
+    if (!next && textInput && cursor) {
+        const nextField = el(textInput.id);
+        nextField?.focus({ preventScroll: true });
+        nextField?.setSelectionRange(cursor[0], cursor[1]);
+    }
+}
+function menu(open) {
+    app.classList.toggle("open", open);
+    el("shield").hidden = !open;
+    el("stage").inert = open;
+    if (open)
+        el("sidebar").querySelector("button")?.focus();
+}
+function navigate(page, id = "", opts = {}) {
+    if (working)
+        return;
+    sheet.close();
+    menu(false);
+    if (editors.includes(ctx.page))
+        drafts.set(draftId(), ctx.draft);
+    if (page === "chat" && id && !session(id)) {
+        page = "home";
+        id = "";
+    }
+    Object.assign(ctx, { page, id, filter: page === "approvals" ? "open" : "all", query: "" });
+    ctx.draft = opts.draft || drafts.get(draftId()) || (0, ui_js_1.fresh)();
+    if (ctx.draft.target && findTask(ctx.draft.target)?.status !== "running")
+        ctx.draft.target = undefined;
+    if (!opts.pop) {
+        const hash = "#/" + page + (id ? "/" + encodeURIComponent(id) : "");
+        const method = opts.replace || location.hash === hash ? "replaceState" : "pushState";
+        history[method]({ holt: true }, "", hash);
+    }
+    render(true);
+    if (opts.focus)
+        focusDraft();
+}
+function route() {
+    let [, key, raw] = location.hash.split("/");
+    let id = "";
+    try {
+        id = decodeURIComponent(raw || "");
+    }
+    catch { }
+    const page = key && Object.hasOwn(ui_js_1.titles, key) ? key : "home";
+    navigate(page, page === "chat" ? id : "", { pop: true });
+}
+window.addEventListener("popstate", route);
+function panel({ title, body, actions }, type = "", id = "", drawer = false) {
+    dialogType = type;
+    dialogId = id;
+    sheet.className = drawer ? "drawer" : "";
+    sheet.innerHTML = `<div class="sheet-top"><h2 id="dialogTitle">${(0, ui_js_1.esc)(title)}</h2>${(0, ui_js_1.ib)("close", "close", "关闭")}</div>
+    <div class="sheet-content">${body}<p class="form-error" id="sheet-error" role="alert"></p></div>
+    ${actions ? '<div class="sheet-bottom">' + actions + "</div>" : ""}`;
+    if (!sheet.open)
+        sheet.showModal();
+    sheet.querySelector(".sheet-content").scrollTop = 0;
+}
+function show(type, id) {
+    if (type === "task") {
+        const t = findTask(id);
+        if (t)
+            return panel((0, details_js_1.taskDetail)(t, ctx.db, live), type, id, true);
+    }
+    if (type === "approveView") {
+        const a = approval(id);
+        if (a)
+            return panel((0, details_js_1.approvalDetail)(a, ctx.db, live), type, id, true);
+    }
+    if (type === "device") {
+        const n = ctx.db.nodes.find(x => x.nodeId === id);
+        if (n)
+            return panel((0, details_js_1.deviceDetail)(n, ctx.db), type, id, true);
+    }
+    noMatch();
+}
+function showSettings() { panel((0, panels_js_1.settings)(ctx, remember), "settings"); }
+function showSearch(id = "") {
+    const only = id === "sessions";
+    panel({ title: only ? "全部会话" : "搜索工作区", body: `<label class="field">${(0, art_js_1.icon)("search")}<input type="search" id="lookup" placeholder="${only ? "查找会话或消息" : "查找会话、任务、设备或成果"}" aria-label="搜索" autocomplete="off"></label>
+    <div id="matches"></div>`, actions: "" }, "search", id);
+    matchSearch();
+    el("lookup").focus();
+}
+function matchSearch() {
+    const box = el("matches");
+    box.innerHTML = (0, panels_js_1.matches)(ctx, el("lookup").value, dialogId === "sessions");
+    selected = 0;
+    box.querySelector("button")?.classList.add("selected");
+}
+function rename(id) {
+    const s = session(id);
+    if (!s)
+        return;
+    const pinned = ctx.pins.includes(id);
+    panel({ title: "会话选项", body: `<label class="form">会话名称<input class="field" id="name" maxlength="72" value="${(0, ui_js_1.esc)((0, ui_js_1.sessionName)(ctx, s))}"></label>
+    <p class="small muted">名称和置顶设置只保存在此浏览器。</p>`, actions: (0, ui_js_1.btn)("pin", pinned ? "取消置顶" : "置顶会话", "ghost", "pin", id) + '<span class="spacer"></span>' + (0, ui_js_1.btn)("saveName", "保存", "primary", "", id) }, "rename", id);
+    el("name").select();
+}
+function changeMode() {
+    const url = new URL(location.href);
+    url.hash = "";
+    if (live)
+        url.searchParams.delete("mode");
+    else
+        url.searchParams.set("mode", "live");
+    location.assign(url.href);
+}
+function error(e) {
+    const message = e instanceof Error ? e.message : "未能完成操作，请重试。";
+    if (sheet.open) {
+        el("sheet-error").textContent = message;
+        return;
+    }
+    const problem = el("problem");
+    problem.hidden = false;
+    problem.innerHTML = (0, ui_js_1.esc)(message) + (0, ui_js_1.btn)("reload", "刷新", "plain mini") + (live ? (0, ui_js_1.btn)("changeMode", "本地演示", "plain mini") : "") + (0, ui_js_1.ib)("dismiss", "close", "忽略");
+}
+let version = 0, refreshTimer = 0;
+async function refresh() {
+    const current = ++version;
+    const result = await client.read();
+    if (current !== version)
+        return;
+    ctx.db = result;
+    if (ctx.draft.target && findTask(ctx.draft.target)?.status !== "running")
+        ctx.draft.target = undefined;
+    el("problem").hidden = true;
+    save();
+}
+function updateSoon() {
+    clearTimeout(refreshTimer);
+    refreshTimer = window.setTimeout(async () => {
+        if (working) {
+            updateSoon();
+            return;
+        }
+        try {
+            await refresh();
+            if (ctx.page !== "docs")
+                render();
+            if (sheet.open) {
+                if (dialogType === "approveView" && (!approval(dialogId) || !(0, ui_js_1.openApproval)(approval(dialogId))))
+                    show(dialogType, dialogId);
+                if (dialogType === "task" || dialogType === "device")
+                    show(dialogType, dialogId);
+            }
+        }
+        catch (e) {
+            error(e);
+        }
+    }, 180);
+}
+function onEvent(event) {
+    if (!live)
+        return;
+    if (event.type === "session.delta") {
+        const prev = streams.get(event.turnId);
+        streams.set(event.turnId, { sid: event.sessionId, text: (prev?.text || "") + event.delta });
+        drawStream();
+        return;
+    }
+    if (event.type === "session.settled")
+        streams.delete(event.turnId);
+    if (event.type === "node.heartbeat") {
+        const n = ctx.db.nodes.find(n => n.nodeId === event.nodeId);
+        if (n && n.status === event.status && n.engines.join() === event.engines.join()) {
+            n.lastHeartbeatAt = event.timestamp;
+            return;
+        }
+    }
+    updateSoon();
+}
+let unsubscribe;
+function listen() {
+    unsubscribe?.();
+    unsubscribe = client.subscribe(onEvent, conn => {
+        const wasOffline = ctx.conn === "offline";
+        ctx.conn = conn;
+        bar.innerHTML = (0, ui_js_1.header)(ctx);
+        if (live && conn === "online" && (loaded || wasOffline))
+            updateSoon();
+    });
+}
+function setWorking(busy) {
+    working = busy;
+    app.toggleAttribute("aria-busy", busy);
+    if (input())
+        input().readOnly = busy;
+    if (sheet.open)
+        sheet.querySelectorAll("button:not([disabled]),button[data-lock]").forEach(b => {
+            b.disabled = busy;
+            b.toggleAttribute("data-lock", busy);
+        });
+}
+async function perform(fn) {
+    if (working)
+        return;
+    setWorking(true);
+    try {
+        await fn();
+    }
+    catch (e) {
+        error(e);
+    }
+    finally {
+        setWorking(false);
+    }
+}
+async function send() {
+    if (working)
+        return;
+    const d = ctx.draft;
+    const text = d.text.trim();
+    if (!text) {
+        toast("请先写下要交代的事。");
+        return focusDraft();
+    }
+    const related = ctx.db.tasks.filter(t => t.sessionId === ctx.id && t.status === "running");
+    let target = d.target;
+    if (!live && !target && d.intent === "auto" && /^(补充|再加|别|不要|请勿|只查|只检查|改成|改为|先不|不用|记得|仅限)/.test(text)) {
+        if (related.length > 1)
+            return toast("有多项任务在运行，请点目标任务上的「补充要求」。");
+        target = related[0]?.taskId;
+    }
+    if (target && findTask(target)?.status !== "running")
+        return toast("该任务已不能追加要求。");
+    const forced = ctx.db.nodes.find(n => n.nodeId === d.nodeId);
+    if (d.nodeId && (!forced || forced.status !== "online" || (d.engine && !forced.engines.includes(d.engine))))
+        return toast("所选设备或工具不可用，请重新选择。");
+    const s = session(ctx.id);
+    d.messageId ??= "m-" + crypto.randomUUID();
+    d.receivedAt ??= Date.now();
+    const request = { messageId: d.messageId, receivedAt: d.receivedAt, senderId: who,
+        sessionId: s?.sessionId, conversationKey: s?.conversationKey || "web-" + (s?.sessionId || d.messageId), text,
+        attachments: d.files, taskId: target, intent: d.intent, preferredNodeId: d.nodeId || undefined, preferredEngine: d.engine };
+    const original = draftId();
+    ctx.sending = true;
+    render();
+    let nextId;
+    await perform(async () => {
+        const ack = await client.send(request);
+        nextId = ack.sessionId;
+        drafts.delete(original);
+        ctx.draft = (0, ui_js_1.fresh)();
+        await refresh();
+        const chat = session(ack.sessionId);
+        if (!chat) {
+            updateSoon();
+            throw new Error("消息已受理，会话正在同步，请稍后刷新。");
+        }
+        if (live && !chat.messages.some(m => m.messageId === request.messageId || m.turnId === ack.turnId && m.role === "user"))
+            chat.messages.push({ role: "user", text, timestamp: request.receivedAt, turnId: ack.turnId, attachments: request.attachments });
+        if (live && ack.reply && !chat.messages.some(m => m.turnId === ack.turnId && m.role === "holt" || m.messageId === ack.reply?.replyId))
+            chat.messages.push({ role: "holt", text: ack.reply.summary, timestamp: ack.reply.createdAt, turnId: ack.turnId });
+    });
+    ctx.sending = false;
+    if (nextId && session(nextId)) {
+        if (ctx.page === "chat" && ctx.id === nextId) {
+            render();
+            main.scrollTop = main.scrollHeight;
+        }
+        else
+            navigate("chat", nextId, { replace: ctx.page === "chat" && !ctx.id });
+    }
+    else
+        render();
+    focusDraft();
+}
+async function addFiles(files) {
+    if (!files.length || working)
+        return;
+    const d = ctx.draft;
+    if (files.length + d.files.length > 8)
+        return toast("每条消息最多附加 8 个文件。");
+    await perform(async () => {
+        for (const file of files) {
+            d.files.push(await client.upload(file));
+            d.messageId = undefined;
+            render();
+        }
+        toast(live ? "文件已上传。" : "演示只保留文件名，不读取文件内容。");
+    });
+}
+async function mutate(id, work) {
+    await perform(async () => {
+        ++version;
+        await work();
+        await refresh();
+        render();
+        if (sheet.open)
+            show("task", id);
+        else if (ctx.page === "chat")
+            main.scrollTop = main.scrollHeight;
+    });
+}
+async function resolve(id, reject) {
+    const a = approval(id);
+    if (!a || !(0, ui_js_1.openApproval)(a) || findTask(a.taskId)?.status !== "waiting_approval") {
+        el("branch-error").textContent = "审批已失效，请刷新查看最新进度。";
+        return;
+    }
+    const field = el("branch");
+    const branch = field?.value.trim();
+    const edit = !reject && field && branch !== a.branch;
+    if (edit && !(0, demo_js_1.validBranch)(branch)) {
+        el("branch-error").textContent = "请输入新的分支名，如 fix/login。不能推送到主分支。";
+        field.focus();
+        return;
+    }
+    await mutate(a.taskId, () => client.decide({ approvalId: id, decision: reject ? "reject" : edit ? "edit_args" : "approve",
+        editedArgs: edit ? { branch } : undefined, decidedBy: who, decidedAt: Date.now() }));
+}
+async function preview(uri) {
+    const prev = dialogType, from = dialogId, branch = el("branch")?.value;
+    const t = ctx.db.tasks.find(t => t.artifactRefs.some(ref => ref === uri));
+    if (!t)
+        return noMatch();
+    const wasOpen = sheet.open;
+    await perform(async () => {
+        const file = await client.artifact(uri);
+        artifact = file;
+        undoArtifact = wasOpen && ["task", "approveView"].includes(prev) ? () => {
+            show(prev, from);
+            const f = el("branch");
+            if (f && branch != null) {
+                f.value = branch;
+                f.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+        } : undefined;
+        panel({ title: "成果预览", body: `<div class="stack"><h3>${(0, ui_js_1.esc)(file.name)}</h3>
+      <pre class="preview">${(0, ui_js_1.esc)(file.text)}</pre><div class="mono muted">${(0, ui_js_1.esc)(uri)}</div>
+      ${live ? "" : '<p class="small muted">本地示例成果</p>'}</div>`,
+            actions: (undoArtifact ? (0, ui_js_1.btn)("fromPreview", "返回", "ghost", "back") : (0, ui_js_1.btn)("task", "所属任务", "ghost", "", t.taskId)) +
+                '<span class="spacer"></span>' + (0, ui_js_1.btn)("copyFile", "复制", "plain", "copy") + (0, ui_js_1.btn)("download", "下载文本", "primary", "download") }, "artifact", uri, true);
+    });
+}
+async function copyText(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        if (sheet.open)
+            el("sheet-error").textContent = "已复制。";
+        else
+            toast("已复制。");
+    }
+    catch {
+        panel({ title: "选中文本后复制", body: `<textarea id="copyArea" rows="9" readonly class="field">${(0, ui_js_1.esc)(text)}</textarea>`, actions: (0, ui_js_1.btn)("close", "完成") });
+        el("copyArea").select();
+    }
+}
+function download() {
+    if (!artifact)
+        return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([artifact.text], { type: "text/plain;charset=utf-8" }));
+    const name = artifact.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_");
+    a.download = /\.(txt|md)$/i.test(name) ? name : name + ".txt";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+function reset() {
+    store(STORAGE, "", true);
+    store(STORAGE, "");
+    store(prefsKey, "");
+    history.replaceState(null, "", "#/home");
+    location.reload();
+}
+function applyPrefs() {
+    const intent = sheet.querySelector("input[name=intent]:checked").value;
+    const nodeId = intent === "chat" ? "" : el("host").value;
+    const engine = nodeId ? el("engine").value || undefined : undefined;
+    Object.assign(ctx.draft, { intent: nodeId ? "task" : intent, nodeId, engine, messageId: undefined });
+    sheet.close();
+    render();
+    focusDraft();
+}
+async function click(act, id) {
+    if (working)
+        return;
+    const t = findTask(id), d = ctx.draft;
+    switch (act) {
+        case "menu":
+            if (matchMedia("(max-width:980px)").matches)
+                menu(!app.classList.contains("open"));
+            else
+                app.classList.toggle("compact");
+            break;
+        case "dismiss":
+            el("problem").hidden = true;
+            break;
+        case "reload": {
+            const initial = !loaded;
+            await perform(async () => {
+                bar.querySelector(".reload svg")?.classList.add("spin");
+                try {
+                    await refresh();
+                    listen();
+                    loaded = true;
+                    if (!initial)
+                        render();
+                    toast("工作区已刷新。");
+                }
+                finally {
+                    bar.innerHTML = (0, ui_js_1.header)(ctx);
+                }
+            });
+            if (initial && loaded)
+                route();
+            break;
+        }
+        case "close":
+            sheet.close();
+            break;
+        case "home":
+        case "tasks":
+        case "approvals":
+        case "devices":
+        case "files":
+            navigate(act);
+            break;
+        case "filter":
+            ctx.filter = id;
+            render();
+            break;
+        case "session":
+            navigate("chat", id);
+            break;
+        case "new":
+        case "newTask":
+        case "assign": {
+            const draft = (0, ui_js_1.fresh)();
+            if (act !== "new")
+                draft.intent = "task";
+            if (act === "assign")
+                draft.nodeId = id;
+            navigate("chat", "", { draft, focus: true });
+            break;
+        }
+        case "docs":
+        case "log":
+            helpTab = act === "log" ? "log" : "guide";
+            navigate("docs");
+            break;
+        case "back":
+            if (history.state?.holt && history.length > 1)
+                history.back();
+            else
+                navigate("home");
+            break;
+        case "clearLog":
+            records.length = 0;
+            render();
+            break;
+        case "docTab":
+            helpTab = id;
+            render();
+            break;
+        case "rename":
+            rename(id);
+            break;
+        case "saveName": {
+            const name = el("name").value.trim();
+            if (!name)
+                return error(new Error("请输入会话名称。"));
+            ctx.names.set(id, name);
+            saveNames();
+            sheet.close();
+            render();
+            break;
+        }
+        case "pin":
+            ctx.pins = ctx.pins.includes(id) ? ctx.pins.filter(item => item !== id) : [id, ...ctx.pins];
+            saveNames();
+            sheet.close();
+            render();
+            break;
+        case "settings":
+            showSettings();
+            break;
+        case "changeMode":
+            changeMode();
+            break;
+        case "theme":
+        case "setTheme":
+            theme(id || (ctx.theme === "system" ? "light" : ctx.theme === "light" ? "dark" : "system"));
+            if (sheet.open)
+                showSettings();
+            else
+                toast(({ light: "浅色模式", dark: "深色模式", system: "跟随系统" })[ctx.theme]);
+            break;
+        case "resetCheck":
+            panel({ title: "重置本地演示？", body: "当前浏览器中保存的演示对话、任务、审批和会话偏好将被清除。",
+                actions: (0, ui_js_1.btn)("settings", "返回") + (0, ui_js_1.btn)("reset", "确认重置", "danger") });
+            break;
+        case "reset":
+            if (!live)
+                reset();
+            break;
+        case "search":
+            showSearch(id);
+            break;
+        case "task":
+        case "approveView":
+        case "device":
+            show(act, id);
+            break;
+        case "steer":
+            if (!t || t.status !== "running")
+                return noMatch();
+            navigate("chat", t.sessionId, { draft: { ...(0, ui_js_1.fresh)(), target: id }, focus: true });
+            break;
+        case "retry":
+            if (!t)
+                return noMatch();
+            navigate("chat", "", { draft: { ...(0, ui_js_1.fresh)(), intent: "task", text: t.goal, nodeId: t.nodeId, engine: t.engine }, focus: true });
+            break;
+        case "untarget":
+            d.target = undefined;
+            d.messageId = undefined;
+            render();
+            focusDraft();
+            break;
+        case "advance":
+            if (client.advance)
+                await mutate(id, () => client.advance(id));
+            break;
+        case "fromPreview":
+            undoArtifact?.();
+            break;
+        case "confirm":
+        case "reject":
+            await resolve(id, act === "reject");
+            break;
+        case "cancelCheck":
+            if (!t)
+                return noMatch();
+            panel({ title: "取消这项任务？", body: `<p>将停止「${(0, ui_js_1.esc)((0, ui_js_1.taskTitle)(t))}」的后续操作。已经执行的步骤不会自动撤回。</p>`,
+                actions: (0, ui_js_1.btn)("task", "返回", "plain", "", id) + (0, ui_js_1.btn)("cancel", "确认取消", "danger", "", id) });
+            break;
+        case "cancel":
+            await mutate(id, () => client.cancel(id));
+            break;
+        case "artifact":
+            await preview(id);
+            break;
+        case "copyFile":
+            if (artifact)
+                await copyText(artifact.text);
+            break;
+        case "copy":
+            await copyText(session(ctx.id)?.messages[Number(id)]?.text || "");
+            break;
+        case "download":
+            download();
+            break;
+        case "quick":
+            d.text = ui_js_1.shortcuts[Number(id)][2];
+            d.messageId = undefined;
+            render();
+            focusDraft();
+            break;
+        case "attach":
+            el("upload").click();
+            break;
+        case "remove":
+            d.files.splice(Number(id), 1);
+            d.messageId = undefined;
+            render();
+            focusDraft();
+            break;
+        case "send":
+            await send();
+            break;
+        case "prefs":
+        case "pickDevice":
+            panel((0, panels_js_1.prefs)(ctx, act === "pickDevice"), "prefs");
+            (0, panels_js_1.refreshPrefs)(ctx);
+            break;
+        case "applyPrefs":
+            applyPrefs();
+            break;
+    }
+}
+app.addEventListener("click", e => {
+    if (!(e.target instanceof Element))
+        return;
+    if (e.target === sheet) {
+        const r = sheet.getBoundingClientRect();
+        if (!working && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom))
+            sheet.close();
+        return;
+    }
+    const b = e.target.closest("[data-act]");
+    if (b && !b.disabled)
+        void click(b.dataset.act, b.dataset.id || "").catch(error);
+});
+sheet.addEventListener("cancel", e => {
+    if (working)
+        e.preventDefault();
+});
+app.addEventListener("input", e => {
+    const field = e.target;
+    if (field.id === "compose") {
+        ctx.draft.text = field.value;
+        ctx.draft.messageId = undefined;
+        ctx.draft.receivedAt = undefined;
+        expand();
+    }
+    if (field.id === "lookup")
+        matchSearch();
+    if (field.id === "query") {
+        ctx.query = field.value;
+        el("results").innerHTML = ctx.page === "files" ? (0, library_js_1.fileRows)(ctx.db, ctx.query) : (0, ui_js_1.rows)(ctx);
+    }
+    if (field.id === "branch") {
+        el("branch-error").textContent = "";
+        const ok = sheet.querySelector("[data-act=confirm]");
+        if (ok)
+            ok.innerHTML = (0, art_js_1.icon)("check", "sm") + (approval(dialogId)?.branch === field.value.trim() ? "批准本次" : "修改后批准");
+    }
+});
+app.addEventListener("change", e => {
+    const field = e.target;
+    if (field.id === "remember") {
+        remember = field.checked;
+        store("holt:remember", remember ? "yes" : "");
+        store(STORAGE, "", remember);
+        save();
+    }
+    if (field.id === "upload") {
+        const files = Array.from(field.files || []);
+        field.value = "";
+        void addFiles(files);
+    }
+    if (field.id === "host" || field.name === "intent") {
+        if (field.id === "host" && field.value)
+            sheet.querySelector("input[value=task]").checked = true;
+        if (field.name === "intent" && field.value === "auto")
+            el("host").value = "";
+        (0, panels_js_1.refreshPrefs)(ctx);
+    }
+});
+document.addEventListener("keydown", e => {
+    if (e.isComposing || e.keyCode === 229 || working)
+        return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !sheet.open) {
+        e.preventDefault();
+        showSearch();
+        return;
+    }
+    if (sheet.open) {
+        if (dialogType === "search" && ["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
+            const items = el("matches").querySelectorAll("button");
+            if (!items.length)
+                return;
+            e.preventDefault();
+            if (e.key === "Enter")
+                items[selected]?.click();
+            else {
+                items[selected]?.classList.remove("selected");
+                selected = (selected + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+                items[selected].classList.add("selected");
+                items[selected].scrollIntoView({ block: "nearest" });
+            }
+        }
+        else if (e.key === "Enter" && dialogType === "rename" && e.target === el("name"))
+            void click("saveName", dialogId);
+        return;
+    }
+    if (e.key === "Escape")
+        menu(false);
+    if (e.target === input() && e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        void send().catch(error);
+    }
+});
+app.addEventListener("dragover", e => {
+    if (input() && e.dataTransfer?.types.includes("Files")) {
+        e.preventDefault();
+        main.querySelector(".composer")?.classList.add("drag");
+    }
+});
+app.addEventListener("dragleave", () => main.querySelector(".composer")?.classList.remove("drag"));
+app.addEventListener("drop", e => {
+    e.preventDefault();
+    main.querySelector(".composer")?.classList.remove("drag");
+    if (!sheet.open && input())
+        void addFiles([...e.dataTransfer?.files || []]);
+});
+matchMedia("(max-width:980px)").addEventListener("change", () => menu(false));
+async function start() {
+    try {
+        await refresh();
+        loaded = true;
+        route();
+        listen();
+    }
+    catch (e) {
+        render();
+        error(e);
+        main.innerHTML = '<div class="loading">暂时无法读取工作区。可以重试，或切换到本地演示。</div>';
+    }
+}
+void start();
+
+},
+"./demo.js": (exports,require) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.createDemoClient = createDemoClient;
+exports.validBranch = validBranch;
+const http_js_1 = require("./http.js");
+const engineNames = { codex: "Codex", pi: "Pi", agy: "Antigravity" };
+const statusNames = {
+    queued: "排队中", running: "运行中", waiting_approval: "待审批",
+    done: "已完成", failed: "失败", cancelled: "已取消",
+};
+const progress = {
+    inspect: "正在检查磁盘空间与服务日志",
+    report: "正在梳理资料并整理提纲",
+    archive: "正在按主题整理文档",
+    code: "正在检查工作区里的代码变更",
+    generic: "已开始处理你的要求",
+};
+function saveResult(state, task, name, text) {
+    const uri = "artifact://" + task.nodeId + "/" + task.taskId + "/" + name;
+    task.artifactRefs = [uri];
+    state.artifacts ??= {};
+    state.artifacts[uri] = text;
+}
+function newApproval(task, branch) {
+    const repo = "jayceholt/Holt";
+    return {
+        type: "approval.requested", approvalId: "ap-" + task.taskId.slice(2),
+        taskId: task.taskId, sessionId: task.sessionId, nodeId: task.nodeId, repo, branch,
+        riskLevel: "L2_EXTERNAL_WRITE", actionSummary: "推送代码到远端新分支",
+        details: "将在 " + repo + " 新建分支 " + branch + "，协作者可见，不会合并到主分支。",
+        timestamp: task.updatedAt,
+    };
+}
+function initialWorkspace() {
+    const now = Date.now();
+    const ago = (minutes) => now - minutes * 60_000;
+    const workspace = {
+        sessions: [], tasks: [], approvals: [], artifacts: {},
+        nodes: [
+            { nodeId: "mac", label: "Mac mini", os: "macos", engines: ["codex", "pi"], tags: ["常开主机"], status: "online", lastHeartbeatAt: now - 8_000 },
+            { nodeId: "cloud", label: "云服务器", os: "linux", engines: ["pi", "agy"], tags: ["远程主机"], status: "online", lastHeartbeatAt: now - 5_000 },
+            { nodeId: "desk", label: "书房电脑", os: "windows", engines: ["codex", "agy"], tags: ["本地工作站"], status: "offline", lastHeartbeatAt: ago(69) },
+        ],
+    };
+    function sample(id, kind, title, goal, nodeId, engine, status, steps, channel = "web_client") {
+        const timeline = steps.map(([minutes, text]) => ({ at: ago(minutes), text }));
+        const { at: updatedAt, text: summary } = timeline.at(-1);
+        const task = {
+            taskId: "t-" + id, sessionId: "s-" + id, kind, title, goal, nodeId, engine, status,
+            constraints: [], workspaceRef: "workspace:demo", memoryHints: [], artifactRefs: [],
+            createdAt: timeline[0].at, updatedAt, timeline, summary,
+        };
+        const label = workspace.nodes.find(n => n.nodeId === nodeId).label;
+        workspace.tasks.push(task);
+        workspace.sessions.push({
+            sessionId: task.sessionId, title, channel, nodeId, engine, conversationKey: "web-" + task.sessionId,
+            messages: [
+                { role: "user", text: goal, timestamp: task.createdAt },
+                { role: "holt", text: "已交给 " + label + " 上的 " + engineNames[engine] + " 处理，你可以接着聊别的事。",
+                    timestamp: task.createdAt + 600, taskId: task.taskId },
+            ],
+        });
+        return task;
+    }
+    const login = sample(104, "code", "修复登录状态异常", "帮我排查登录后偶尔自动退出的问题。修好后跑一遍测试，再推到远端新分支。", "mac", "codex", "waiting_approval", [[18, "收到任务，已分配给 Mac mini"], [15, "定位到会话续期时的时间判断错误"],
+        [8, "完成本地修复，12 项回归测试全部通过"], [2, "推送新分支前，等待你的批准"]]);
+    saveResult(workspace, login, "登录修复说明.md", "登录状态异常 · 本地修复说明\n\n原因\n会话续期时混用了秒和毫秒，导致有效会话被提前判定为过期。\n\n本地修改\n统一用毫秒比较到期时间。覆盖临界时间和重复登录场景。\n\n验证\n12 项回归测试通过。");
+    workspace.approvals.push(newApproval(login, "fix/session-expiry"));
+    sample(103, "report", "整理本周开发周报", "把本周的提交和任务记录整理成一份开发周报。", "mac", "pi", "running", [[8, "收到飞书消息，已分配给 Mac mini"], [6, "已读取本周任务与提交记录"], [3, "正在汇总本周的改动和测试结果"]], "feishu");
+    sample(102, "inspect", "巡检云服务器", "检查云服务器运行状态，重点看磁盘占用和近期错误。", "cloud", "pi", "running", [[6, "云服务器已接收巡检任务"], [4, "已完成磁盘空间检查"], [1, "正在检查服务日志"]]);
+    const docs = sample(101, "archive", "归档项目文档", "帮我按主题整理项目资料，生成文档索引。", "mac", "codex", "done", [[81, "读取工作区目录"], [75, "按主题整理了 8 份文档"], [68, "已生成项目文档索引"]]);
+    saveResult(workspace, docs, "文档索引.md", "Holt · 文档索引\n\n项目简介\n01 产品目标　02 快速开始\n\n运行机制\n03 会话路由　04 执行节点　05 任务状态\n\n本地开发\n06 数据初始化　07 接口约定　08 测试指南");
+    workspace.sessions.push({
+        sessionId: "s-100", conversationKey: "web-s-100", title: "多设备如何协作", channel: "web_client", nodeId: "mac", engine: "pi",
+        messages: [
+            { role: "user", text: "如果电脑关机，其他设备的工作会停吗？", timestamp: ago(165) },
+            { role: "holt", text: "别的在线设备会继续自己的任务。关机设备上的任务要等它恢复，跨设备接手还要确认工作目录和权限。", timestamp: ago(165) + 2_000 },
+        ],
+    });
+    sample(99, "code", "运行回归测试", "在 Mac mini 上运行登录模块的回归测试。", "mac", "codex", "failed", [[201, "已分配给 Mac mini"], [199, "测试环境启动超时，请重试"]]);
+    return workspace;
+}
+function classify(text) {
+    if (/巡检|磁盘|服务器|主机|服务状态|服务日志/.test(text))
+        return "inspect";
+    if (/归档|文档索引/.test(text))
+        return "archive";
+    if (/周报|纪要|总结|整理|摘要/.test(text))
+        return "report";
+    if (/代码|分支|提交|修复|登录|测试|仓库|推送|推到|bug|git|\bpr\b/i.test(text))
+        return "code";
+    if (/报告|汇报|文档/.test(text))
+        return "report";
+    return "generic";
+}
+function isRequest(text) {
+    if (/^(请问|为什么|何时|现在有|目前有|哪些|怎么|什么)|进度(如何|怎么样|呢|到哪)|[吗呢?？]$/.test(text))
+        return false;
+    return /帮我|请|写一|写个|做一|整理|检查|巡检|修复|运行|跑一下|分析|生成|汇总|测试|排查|审查|推送|执行|翻译|创建|设计|开发|调整|优化|修一下|调研|给我|修好|查一下|查下|归档/.test(text);
+}
+function needsPush(instruction, previous = false) {
+    if (/(别|不|禁止|无需|请勿).{0,8}(推送|推到|提交|上传|远端|push)|仅本地|只读|只(做|查|检查|看)|不改|别改/i.test(instruction))
+        return false;
+    return previous || /推送|推到|发布到|git push|push\b/i.test(instruction);
+}
+function shortTitle(text) {
+    if (/巡检|检查云服务器/.test(text))
+        return "检查云服务器运行状态";
+    if (/开发周报/.test(text))
+        return "生成本周开发周报";
+    if (/审查 Holt/.test(text))
+        return "审查 Holt 近期改动";
+    const line = Array.from(text.split(/[。\n]/)[0] || text);
+    return line.length > 28 ? line.slice(0, 28).join("") + "…" : line.join("");
+}
+function createDemoClient(log, seed) {
+    const db = seed && (0, http_js_1.isWorkspace)(seed) ? structuredClone(seed) : initialWorkspace();
+    const issued = new Map();
+    let listen = (event) => { void event; };
+    const id = (prefix) => prefix + "-" + crypto.randomUUID().slice(0, 12);
+    function emit(event) {
+        log("SSE", event.type, null, structuredClone(event));
+        listen(event);
+    }
+    function findTask(key) {
+        const t = db.tasks.find(item => item.taskId === key);
+        if (!t)
+            throw new Error("任务已不存在。");
+        return t;
+    }
+    function mark(task, status, summary) {
+        const timestamp = Date.now();
+        Object.assign(task, { status, summary, updatedAt: timestamp });
+        (task.timeline ??= []).push({ at: timestamp, text: summary });
+        const { taskId, sessionId, nodeId, engine, artifactRefs } = task;
+        emit({ type: "task.updated", taskId, sessionId, nodeId, engine, status, summary, artifactRefs, timestamp });
+    }
+    function report(task) {
+        const s = db.sessions.find(row => row.sessionId === task.sessionId);
+        s?.messages.push({ role: "holt", text: "「" + task.title + "」" + task.summary, timestamp: Date.now() });
+    }
+    function answer(text, sessionId) {
+        if (/设备|在线|机器/.test(text))
+            return "当前在线的设备有 " + db.nodes.filter(n => n.status === "online").map(n => n.label).join("、") + "。";
+        if (/进度|任务|在做|怎么样|情况|状态|忙什么|完成/.test(text)) {
+            const focused = db.tasks.filter(t => t.sessionId === sessionId);
+            const items = focused.length && !/所有|全部|哪些任务/.test(text) ? focused : db.tasks;
+            return items.slice(0, 8).map(t => t.title + " · " + statusNames[t.status] + "\n" + t.summary).join("\n\n");
+        }
+        if (/你好|早上好|hello|^hi/i.test(text))
+            return "你好，Jayce。你可以问我「现在有哪些任务？」或「哪些设备在线？」。";
+        return "消息已留在当前会话。离线演示支持查询进度和设备，试试「帮我整理周报」可以体验后台派活。";
+    }
+    function dispatch(input) {
+        const { text, senderId, attachments, conversationKey, messageId, receivedAt } = input;
+        const s = input.sessionId ? db.sessions.find(item => item.sessionId === input.sessionId) : undefined;
+        if (input.sessionId && !s)
+            throw new Error("会话已不存在。");
+        const target = input.taskId ? findTask(input.taskId) : undefined;
+        if (target && (target.sessionId !== s?.sessionId || target.status !== "running"))
+            throw new Error("该任务暂时无法接收补充。");
+        const kind = classify(text);
+        const job = !target && (input.intent === "task" || (input.intent === "auto" && isRequest(text)));
+        const requested = target?.nodeId ?? input.preferredNodeId;
+        const preferred = target?.engine ?? input.preferredEngine;
+        const online = db.nodes.filter(n => n.status === "online" && n.engines.length && (!preferred || n.engines.includes(preferred)));
+        const node = requested ? online.find(n => n.nodeId === requested) :
+            online.find(n => n.nodeId === (kind === "inspect" ? "cloud" : "mac")) ?? online[0];
+        if (!node)
+            throw new Error("找不到可用的设备或工具。");
+        const engine = preferred ?? (kind === "code" && node.engines.includes("codex") ? "codex" : node.engines.includes("pi") ? "pi" : node.engines[0]);
+        const nodeId = node.nodeId;
+        const channel = "web_client";
+        const sessionId = s?.sessionId ?? id("s"), stamp = Date.now(), turnId = id("turn");
+        const current = s ?? { sessionId, title: shortTitle(text), channel, conversationKey, nodeId, engine, messages: [] };
+        if (!s) {
+            const req = { channel, senderId, conversationKey, title: current.title,
+                preferredNodeId: input.preferredNodeId, preferredEngine: input.preferredEngine };
+            log("POST", "/v1/sessions", req, { sessionId, nodeId, engine, createdAt: stamp });
+        }
+        db.sessions = [current, ...db.sessions.filter(x => x !== s)];
+        const body = { messageId, channel, senderId, conversationKey, text, attachments, receivedAt,
+            anchor: { clientSessionId: sessionId, explicitEngine: input.preferredEngine, ...(target ? { explicitTaskId: target.taskId, explicitCommand: "steer" } : {}) } };
+        current.messages.push({ role: "user", text, timestamp: stamp, attachments, messageId, turnId, taskId: target?.taskId });
+        let taskId, summary;
+        if (target) {
+            target.demo ??= {};
+            target.demo.push = needsPush(text, target.demo.push);
+            (target.demo.notes ??= []).push(text);
+            mark(target, "running", "补充要求 · " + text);
+            summary = "已把要求加到「" + target.title + "」。其他任务不受影响。";
+        }
+        else if (job) {
+            taskId = id("t");
+            const t = { taskId, sessionId, nodeId, engine, goal: text, title: shortTitle(text), kind,
+                createdAt: stamp, updatedAt: stamp, status: "queued", workspaceRef: "workspace:demo", memoryHints: [], constraints: [], artifactRefs: [],
+                demo: { push: needsPush(text), fail: text.includes("模拟失败") } };
+            db.tasks.unshift(t);
+            mark(t, "queued", "调度员已接收任务");
+            mark(t, "running", progress[kind]);
+            summary = "已交给 " + node.label + " 上的 " + engineNames[engine] + "。" + (t.demo.push ? "推送前会先请你确认。" : "你可以继续聊其他事情。");
+        }
+        else
+            summary = answer(text, sessionId);
+        const reply = { channel, replyId: id("r"), conversationKey, sessionId, summary, createdAt: stamp, artifactRefs: [], mode: "instant_reply", notifyLevel: "silent" };
+        current.messages.push({ role: "holt", text: summary, timestamp: stamp, turnId, taskId });
+        const result = { accepted: true, sessionId, turnId, reply,
+            routeDecision: { mode: "fast_table", action: target ? "steer_worker" : "resume_session", sessionId, targetNodeId: nodeId,
+                engine, activeTaskId: target?.taskId, reason: target ? "按任务编号追加要求" : "按会话编号继续对话" } };
+        const params = new URLSearchParams();
+        if (!target && input.intent !== "auto")
+            params.set("intent", input.intent);
+        if (!target && input.preferredNodeId)
+            params.set("preferredNodeId", input.preferredNodeId);
+        log("POST", "/v1/messages" + (params.size ? "?" + params : ""), body, result);
+        emit({ type: "session.settled", sessionId, turnId, reply, timestamp: Date.now() });
+        return result;
+    }
+    return {
+        async read() { return structuredClone(db); },
+        async send(input) {
+            if (issued.has(input.messageId))
+                return issued.get(input.messageId);
+            const result = dispatch(input);
+            issued.set(input.messageId, result);
+            return result;
+        },
+        async upload(file) {
+            return { kind: "file", name: file.name, uri: "demo://" + id("file") };
+        },
+        async advance(taskId) {
+            const t = findTask(taskId);
+            if (t.status !== "running")
+                throw new Error("任务未在运行。");
+            if (t.demo?.fail) {
+                mark(t, "failed", "模拟执行超时，可以修改要求后重试。");
+                report(t);
+                return;
+            }
+            const results = {
+                code: ["代码检查.md", "代码检查\n\n检查了会话过期和续期逻辑。建议统一时间单位，增加过期边界与重试场景的测试。"],
+                report: ["开发周报.md", "本周开发周报\n\n已完成\n路由表、任务账本和消息存储已接入本地数据库。\n\n风险\n跨设备任务还需要验证断线恢复。\n\n下周计划\n验证会话恢复与审批回传。"],
+                inspect: ["巡检报告.md", "云服务器巡检\n\n磁盘已使用 42%，剩余 58 GB。\n三个服务运行正常，近一小时没有持续报错。\n建议在磁盘占用超过 80% 时提醒。"],
+                archive: ["归档索引.md", "文档整理结果\n\n项目概览、开发指南、接口说明、运行手册。"],
+                generic: ["任务回执.md", "离线处理示例\n\n接入真实执行端后，这里会显示处理结果。"]
+            };
+            const [name, body] = results[t.kind ?? "generic"];
+            saveResult(db, t, name, body + (t.demo?.notes?.length ? "\n\n附加要求\n" + t.demo.notes.join("\n") : ""));
+            if (t.demo?.push) {
+                mark(t, "waiting_approval", "本地步骤完成，等待批准推送分支");
+                const a = newApproval(t, "review/" + t.taskId);
+                db.approvals.unshift(a);
+                emit(a);
+            }
+            else
+                mark(t, "done", "已生成" + name);
+            report(t);
+        },
+        async decide(input) {
+            const a = db.approvals.find(row => row.approvalId === input.approvalId);
+            if (!a || a.decision || a.withdrawn || (a.expiresAt !== undefined && a.expiresAt <= Date.now()))
+                throw new Error("审批已处理或过期。");
+            const t = findTask(a.taskId);
+            if (t.status !== "waiting_approval")
+                throw new Error("任务状态已变化。");
+            if (input.decision === "edit_args") {
+                const branch = input.editedArgs?.branch;
+                if (typeof branch !== "string" || !validBranch(branch))
+                    throw new Error("请输入有效的新分支名。");
+                a.branch = branch;
+            }
+            a.decision = input.decision;
+            a.decidedAt = input.decidedAt;
+            log("POST", "/v1/approvals/" + a.approvalId + "/decision", input, { accepted: true });
+            emit({ type: "approval.resolved", taskId: t.taskId, sessionId: t.sessionId, approvalId: a.approvalId,
+                decision: input.decision, decidedBy: input.decidedBy, timestamp: Date.now() });
+            const skip = input.decision === "reject";
+            mark(t, "running", skip ? "已拒绝推送，保留本地成果" : "已批准推送到 " + a.branch);
+            mark(t, "done", skip ? "已跳过推送，成果仅保留在本地" : "模拟推送完成 · " + a.repo + " / " + a.branch);
+            report(t);
+        },
+        async cancel(taskId) {
+            const t = findTask(taskId);
+            if (!["running", "queued", "waiting_approval"].includes(t.status))
+                throw new Error("任务已结束。");
+            db.approvals.filter(a => a.taskId === taskId && !a.decision).forEach(a => a.withdrawn = true);
+            log("POST", "/v1/tasks/" + taskId + "/cancel", { taskId }, { accepted: true });
+            mark(t, "cancelled", "已取消，后续步骤已停止");
+            report(t);
+        },
+        async artifact(uri) {
+            if (!db.artifacts || !Object.hasOwn(db.artifacts, uri))
+                throw new Error("没有找到该成果。");
+            const result = { name: uri.split("/").pop(), text: db.artifacts[uri] };
+            log("GET", "/v1/artifacts", { uri }, result);
+            return result;
+        },
+        subscribe(onEvent, onStatus) { listen = onEvent; onStatus("online"); return () => { listen = () => { }; }; }
+    };
+}
+function validBranch(text) {
+    return /^[a-zA-Z0-9][a-zA-Z0-9_/-]{0,70}$/.test(text) && !/(\/$|\/\/|^(main|master)$)/i.test(text);
+}
+
+},
+"./http.js": (exports,require) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.isWorkspace = isWorkspace;
+exports.createHttpClient = createHttpClient;
+const object = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const str = (v) => typeof v === "string";
+const nonempty = (v) => str(v) && !!v.trim();
+const time = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const segment = (v) => nonempty(v) && /^[a-zA-Z0-9._-]+$/.test(v) && !v.endsWith(".");
+const oneOf = (v, ...values) => str(v) && values.some(value => value === v);
+const engine = (v) => oneOf(v, "pi", "codex", "agy");
+const status = (v) => oneOf(v, "queued", "running", "waiting_approval", "done", "failed", "cancelled");
+const decision = (v) => oneOf(v, "approve", "edit_args", "reject");
+const channel = (v) => oneOf(v, "web_client", "feishu", "telegram", "cli");
+function requireShape(condition) {
+    if (!condition)
+        throw new Error("服务返回的数据不符合接口约定，请检查服务版本。");
+}
+function pathId(value) {
+    requireShape(nonempty(value) && value !== "." && value !== ".." && !/[\\/\0]/.test(value));
+    return encodeURIComponent(value);
+}
+function validNodeState(v) {
+    return segment(v.nodeId) && oneOf(v.status, "online", "offline", "degraded") &&
+        Array.isArray(v.engines) && v.engines.every(engine);
+}
+function validNode(v) {
+    return object(v) && validNodeState(v) && nonempty(v.label) &&
+        oneOf(v.os, "windows", "macos", "linux") && Array.isArray(v.tags) &&
+        v.tags.every(str) && time(v.lastHeartbeatAt);
+}
+function validAttachment(v) {
+    return object(v) && oneOf(v.kind, "url", "image", "file", "audio_transcript") &&
+        nonempty(v.uri) && (v.mimeType === undefined || str(v.mimeType)) &&
+        (v.name === undefined || str(v.name));
+}
+function artifactUri(value, task) {
+    if (!str(value) || !value.startsWith("artifact://"))
+        return false;
+    const [nodeId, taskId, ...path] = value.slice("artifact://".length).split("/");
+    return segment(nodeId) && segment(taskId) && path.length > 0 &&
+        path.every(p => nonempty(p) && !p.endsWith(".") && !/[\x00-\x1f<>:"\\|?*#]|%[0-9a-f]{2}/i.test(p)) &&
+        (!task || (nodeId === task.nodeId && taskId === task.taskId));
+}
+function validSession(v) {
+    return object(v) && nonempty(v.sessionId) && str(v.title) && channel(v.channel) &&
+        (v.conversationKey === undefined || nonempty(v.conversationKey)) &&
+        (v.nodeId === undefined || segment(v.nodeId)) && (v.engine === undefined || engine(v.engine)) &&
+        Array.isArray(v.messages) && v.messages.every(m => object(m) && oneOf(m.role, "user", "holt") && str(m.text) && time(m.timestamp) &&
+        (m.taskId === undefined || segment(m.taskId)) &&
+        (m.turnId === undefined || nonempty(m.turnId)) &&
+        (m.messageId === undefined || nonempty(m.messageId)) &&
+        (m.attachments === undefined || (Array.isArray(m.attachments) && m.attachments.every(validAttachment))));
+}
+function validTask(v) {
+    if (!object(v) || !segment(v.taskId) || !nonempty(v.sessionId) || !segment(v.nodeId) ||
+        !engine(v.engine) || !status(v.status) || !nonempty(v.goal) || !nonempty(v.workspaceRef) ||
+        !time(v.createdAt) || !time(v.updatedAt) || v.updatedAt < v.createdAt ||
+        !Array.isArray(v.constraints) || !v.constraints.every(str) ||
+        !Array.isArray(v.memoryHints) || !v.memoryHints.every(str) ||
+        !Array.isArray(v.artifactRefs) || !v.artifactRefs.every(uri => artifactUri(uri, v)))
+        return false;
+    const demo = v.demo;
+    return (v.title === undefined || str(v.title)) && (v.summary === undefined || str(v.summary)) &&
+        (v.kind === undefined || oneOf(v.kind, "code", "report", "inspect", "archive", "generic")) &&
+        (v.timeline === undefined || (Array.isArray(v.timeline) &&
+            v.timeline.every(x => object(x) && time(x.at) && str(x.text)))) &&
+        (demo === undefined || (object(demo) &&
+            (demo.push === undefined || typeof demo.push === "boolean") &&
+            (demo.fail === undefined || typeof demo.fail === "boolean") &&
+            (demo.notes === undefined || (Array.isArray(demo.notes) && demo.notes.every(str)))));
+}
+function validApproval(v) {
+    return object(v) && v.type === "approval.requested" && validEvent(v) &&
+        (v.decision == null || decision(v.decision)) && (v.decidedAt === undefined || time(v.decidedAt)) &&
+        (v.repo === undefined || str(v.repo)) && (v.branch === undefined || str(v.branch)) &&
+        (v.withdrawn === undefined || typeof v.withdrawn === "boolean");
+}
+function isWorkspace(v) {
+    return object(v) && Array.isArray(v.sessions) && v.sessions.every(validSession) &&
+        Array.isArray(v.tasks) && v.tasks.every(validTask) &&
+        Array.isArray(v.nodes) && v.nodes.every(validNode) &&
+        Array.isArray(v.approvals) && v.approvals.every(validApproval) &&
+        (v.artifacts === undefined || (object(v.artifacts) && Object.values(v.artifacts).every(str)));
+}
+function validReply(v, sessionId) {
+    return object(v) && v.sessionId === sessionId && nonempty(v.replyId) &&
+        channel(v.channel) && nonempty(v.conversationKey) && str(v.summary) &&
+        (v.threadId === undefined || str(v.threadId)) && time(v.createdAt) &&
+        oneOf(v.mode, "instant_reply", "task_report", "daily_digest", "approval_card") &&
+        oneOf(v.notifyLevel, "push_now", "batch_digest", "silent") &&
+        Array.isArray(v.artifactRefs) && v.artifactRefs.every(uri => artifactUri(uri));
+}
+function validEvent(v) {
+    if (!object(v) || !time(v.timestamp))
+        return false;
+    if (v.type === "node.heartbeat")
+        return validNodeState(v);
+    if (!nonempty(v.sessionId))
+        return false;
+    if (v.type === "session.delta")
+        return nonempty(v.turnId) && str(v.delta);
+    if (v.type === "session.settled")
+        return nonempty(v.turnId) && validReply(v.reply, v.sessionId);
+    if (!segment(v.taskId))
+        return false;
+    if (v.type === "task.updated") {
+        return segment(v.nodeId) && engine(v.engine) && status(v.status) && str(v.summary) &&
+            Array.isArray(v.artifactRefs) && v.artifactRefs.every(uri => artifactUri(uri, v));
+    }
+    if (!nonempty(v.approvalId))
+        return false;
+    if (v.type === "approval.resolved") {
+        return decision(v.decision) && nonempty(v.decidedBy) && (v.reason === undefined || str(v.reason));
+    }
+    return v.type === "approval.requested" && segment(v.nodeId) && nonempty(v.actionSummary) &&
+        oneOf(v.riskLevel, "L0_READ", "L1_LOCAL_REVERSIBLE", "L2_EXTERNAL_WRITE", "L3_HIGH_SENSITIVE") &&
+        (v.details === undefined || str(v.details)) && (v.expiresAt === undefined || time(v.expiresAt));
+}
+function validAck(v, sessionId) {
+    if (!object(v) || v.accepted !== true || v.sessionId !== sessionId || !nonempty(v.turnId))
+        return false;
+    const route = v.routeDecision;
+    return object(route) && oneOf(route.mode, "fast_table", "llm_slow") &&
+        oneOf(route.action, "new_session", "resume_session", "quick_chat", "steer_worker") &&
+        segment(route.targetNodeId) && engine(route.engine) && str(route.reason) &&
+        (route.activeTaskId === undefined || segment(route.activeTaskId)) &&
+        (route.sessionId === undefined || route.sessionId === sessionId) &&
+        (route.matchedRouteKey === undefined || str(route.matchedRouteKey)) &&
+        (v.reply === undefined || validReply(v.reply, sessionId));
+}
+const errors = {
+    401: "请先在此站点登录 Holt，再刷新页面。", 403: "没有执行该操作的权限。",
+    404: "这个接口或资源不存在。请检查是否已启动调度服务。",
+    409: "记录已变化，请刷新后核对最新状态。", 410: "该请求已过期。", 422: "输入未通过服务端校验，请修改后重试。",
+    429: "操作过于频繁，请稍后再试。",
+};
+function createHttpClient(log) {
+    async function api(path, body) {
+        const method = body === undefined ? "GET" : "POST";
+        const form = body instanceof FormData;
+        const timer = AbortSignal.timeout(form ? 60000 : 15000);
+        try {
+            const res = await fetch("/v1/" + path, {
+                method, signal: timer, mode: "same-origin", credentials: "same-origin", cache: "no-store", redirect: "error",
+                headers: form || method === "GET" ? {} : { "Content-Type": "application/json" },
+                body: form ? body : JSON.stringify(body),
+            });
+            log(method, "/v1/" + path, null, { status: res.status });
+            if (!res.ok)
+                throw new Error(errors[res.status] || "服务暂时不可用（" + res.status + "）。");
+            if (res.status === 204)
+                return undefined;
+            return await res.json();
+        }
+        catch (error) {
+            if (timer.aborted)
+                throw new Error("请求超时，请先刷新确认结果。");
+            if (error instanceof SyntaxError)
+                throw new Error("服务返回的内容无法解析。");
+            if (error instanceof TypeError)
+                throw new Error("无法连接调度服务，请检查网络或稍后重试。");
+            throw error;
+        }
+    }
+    async function list(path) {
+        const results = [];
+        const seen = new Set();
+        let next = path;
+        while (true) {
+            const page = await api(next);
+            requireShape(object(page) && Array.isArray(page.items));
+            results.push(...page.items);
+            if (page.nextCursor == null)
+                return results;
+            requireShape(nonempty(page.nextCursor) && !seen.has(page.nextCursor) && seen.size < 100);
+            seen.add(page.nextCursor);
+            next = path + "&cursor=" + encodeURIComponent(page.nextCursor);
+        }
+    }
+    const accepted = (result) => requireShape(result === undefined || (object(result) && result.accepted === true));
+    const created = new Map();
+    return {
+        async read() {
+            const [sessions, tasks, nodes, approvals] = await Promise.all([
+                list("sessions?include=messages"), list("tasks?include=timeline"), api("nodes"), api("approvals")
+            ]);
+            const snapshot = { sessions, tasks, nodes, approvals };
+            requireShape(isWorkspace(snapshot));
+            return snapshot;
+        },
+        async send(input) {
+            let id = input.sessionId || created.get(input.messageId);
+            if (!id) {
+                if (input.taskId)
+                    throw new Error("追加指令必须指定会话。");
+                const req = { channel: "web_client", senderId: input.senderId,
+                    conversationKey: input.conversationKey, preferredEngine: input.preferredEngine,
+                    preferredNodeId: input.preferredNodeId, title: input.text.trim().slice(0, 48) || "附件" };
+                const result = await api("sessions", req);
+                requireShape(object(result) && nonempty(result.sessionId));
+                id = result.sessionId;
+                created.set(input.messageId, id);
+            }
+            const payload = {
+                messageId: input.messageId, channel: "web_client", senderId: input.senderId,
+                conversationKey: input.conversationKey, text: input.text, attachments: input.attachments,
+                anchor: { clientSessionId: id, explicitEngine: input.preferredEngine,
+                    ...(input.taskId ? { explicitCommand: "steer", explicitTaskId: input.taskId } : {}) },
+                receivedAt: input.receivedAt,
+            };
+            const params = new URLSearchParams();
+            if (input.intent !== "auto" && !input.taskId)
+                params.set("intent", input.intent);
+            if (input.preferredNodeId && !input.taskId)
+                params.set("preferredNodeId", input.preferredNodeId);
+            const ack = await api("messages" + (params.size ? "?" + params : ""), payload);
+            requireShape(validAck(ack, id));
+            created.delete(input.messageId);
+            return ack;
+        },
+        async cancel(taskId) { accepted(await api("tasks/" + pathId(taskId) + "/cancel", { taskId })); },
+        async decide(input) { accepted(await api("approvals/" + pathId(input.approvalId) + "/decision", input)); },
+        async artifact(uri) {
+            requireShape(artifactUri(uri));
+            const file = await api("artifacts?uri=" + encodeURIComponent(uri));
+            requireShape(object(file) && nonempty(file.name) && str(file.text));
+            return { name: file.name, text: file.text };
+        },
+        async upload(file) {
+            const form = new FormData();
+            form.append("file", file);
+            const ref = await api("attachments", form);
+            requireShape(validAttachment(ref));
+            return ref;
+        },
+        subscribe(emit, connection) {
+            connection("connecting");
+            const stream = new EventSource("/v1/events");
+            stream.onopen = () => connection("online");
+            stream.onerror = () => connection("offline");
+            const seen = new Set();
+            const receive = (event) => {
+                let item;
+                try {
+                    item = JSON.parse(event.data);
+                }
+                catch {
+                    return;
+                }
+                if (!validEvent(item))
+                    return;
+                if (event.lastEventId) {
+                    if (seen.has(event.lastEventId))
+                        return;
+                    if (seen.size >= 512)
+                        seen.delete(seen.values().next().value);
+                    seen.add(event.lastEventId);
+                }
+                log("SSE", item.type, null, { timestamp: item.timestamp });
+                emit(item);
+            };
+            for (const key of ["message", "session.delta", "session.settled", "task.updated", "approval.requested", "approval.resolved", "node.heartbeat"])
+                stream.addEventListener(key, receive);
+            return () => stream.close();
+        }
+    };
+}
+
+},
+"./art.js": (exports,require) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.navIcon = exports.avatar = exports.hardware = exports.logo = exports.icon = void 0;
+const paths = {
+    more: 'M4.75 12a.75.75 0 1 1-1.5 0 .75.75 0 1 1 1.5 0Zm8 0a.75.75 0 1 1-1.5 0 .75.75 0 1 1 1.5 0Zm8 0a.75.75 0 1 1-1.5 0 .75.75 0 1 1 1.5 0Z',
+    sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2M12 20v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+    moon: 'M20.5 14A9 9 0 0 1 10 3a9 9 0 1 0 10.5 11Z',
+    folder: 'M2 18V6q0-2 2-2h5l2 3h9q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20',
+    pin: 'M8 3h8m-7 0v7l-4 5h14l-4-5V3m-3 12v6',
+    plusCircle: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM7.5 12h9M12 7.5v9',
+    copy: 'M8 11q0-3 3-3h7q3 0 3 3v7q0 3-3 3h-7q-3 0-3-3ZM4 16q-1-.5-1-3V6q0-3 3-3h7q2 0 3 1.5',
+    sliders: 'M4 7h4m4 0h8M4 17h9m4 0h3M12 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm5 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
+    compose: 'M13 4H6Q3 4 3 7v11q0 3 3 3h11q3 0 3-3v-7M9 15l.7-4L18 2.7a2.3 2.3 0 0 1 3.3 3.2L13 14.3Z',
+    uni: 'M12 2.5a9.5 9.5 0 1 1-9.5 9.5A9.5 9.5 0 0 1 12 2.5Zm0 0v19M15 5v14m2.6-12.5v11M20 9v6',
+    server: 'M3 4h18v6H3zM3 14h18v6H3zM6 7h1M6 17h1',
+    adjust: 'M4 6h16M7 12h10M10 18h4',
+    command: 'M8 8H5a3 3 0 1 1 3-3v14a3 3 0 1 1-3-3h14a3 3 0 1 1-3 3V5a3 3 0 1 1 3 3Z',
+    menu: 'M3 6h18M3 12h18M3 18h18', panel: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 4v16',
+    home: 'M3 4h7v7H3zM14 4h7v5h-7zM3 15h7v5H3zM14 13h7v7h-7z',
+    tasks: 'M9 6h12M9 12h12M9 18h12M2.8 5.8l1.3 1.3L6.6 4M2.8 11.8l1.3 1.3L6.6 10M2.8 17.8l1.3 1.3L6.6 16',
+    shield: 'M12 2 3.8 5v6c0 5.7 4.4 9 8.2 11 3.8-2 8.2-5.3 8.2-11V5ZM8.7 11.9l2.3 2.4 4.9-5',
+    pc: 'M4 4h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 17H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 4ZM12 17v3.5M8 21h8',
+    chat: 'M20.6 11.5a8.9 8.9 0 0 1-9 8.7 9.8 9.8 0 0 1-4-.8L3 21l1.5-4.4a8.5 8.5 0 0 1-1.6-5.1 8.9 8.9 0 0 1 17.7 0Z',
+    book: 'M12 6C9 3.8 5.3 3.7 2.4 4.8v14.3c3.3-1.1 6.1-1 9.6.9 3.5-1.9 6.3-2 9.6-.9V4.8C18.7 3.7 15 3.8 12 6ZM12 6v14',
+    search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5', plus: 'M5 12h14M12 5v14',
+    gear: 'm10 2.7 4 0 .7 2.5 2.1 1.2 2.5-.6 2 3.4-1.8 2v1.7l1.8 2-2 3.4-2.5-.6-2.1 1.2-.7 2.5h-4l-.7-2.5-2.1-1.2-2.5.6-2-3.4 1.8-2v-1.7l-1.8-2 2-3.4 2.5.6 2.1-1.2ZM15.3 12a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 0 1 6.6 0Z',
+    flask: 'M9 3h6M10 3v6l-6.1 9.5A1.7 1.7 0 0 0 5.5 21h13a1.7 1.7 0 0 0 1.6-2.5L14 9V3M7.2 14h9.6',
+    down: 'm6 9 6 6 6-6', right: 'm9 6 6 6-6 6', back: 'M20 12H4m7-7-7 7 7 7', arrow: 'M4 12h16m-7-7 7 7-7 7', up: 'M12 20V4m-7 7 7-7 7 7', close: 'M6 6l12 12M18 6 6 18',
+    attach: 'm20 11-8.4 8.4a5.6 5.6 0 1 1-8-8L13 2.8a3.8 3.8 0 0 1 5.4 5.4l-9.2 9.1a2 2 0 1 1-2.8-2.8l8.5-8.3',
+    route: 'M5.5 14V9.5a4 4 0 0 1 4-4H18m-3.2-3.2L18 5.5l-3.2 3.2M9 12h5.5a4 4 0 0 1 4 4v5m-3-3 3 3 3-3M8 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
+    wand: 'M10 3 8 9 2 11l6 2 2 6 2-6 6-2-6-2ZM19 2v5m-2.5-2.5h5M18 16v6m-3-3h6',
+    code: 'm7 6-6 6 6 6M17 6l6 6-6 6M14 4l-4 16',
+    doc: 'M6 2.5h8L20 8v12a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 20V4.5A2 2 0 0 1 6 2.5ZM14 3v5h5M8 12h8m-8 4h6',
+    pulse: 'M2 12h5l3-9 4 18 3-9h5', branch: 'M6 3v12M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM9 18c6.3 0 9-3.5 9-9',
+    check: 'm5 12 4.5 4.5L19 7', done: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM7.5 12l3 3.2 6-6',
+    clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 6v6l4 2',
+    load: 'M21.5 12a9.5 9.5 0 1 1-9.5-9.5M16.3 3.5l.2.1m3.6 3.1.1.2', stop: 'M5 5h14v14H5Z',
+    archive: 'M3 4h18v5H3zM5 9v11h14V9m-9 4h4', plane: 'M3 10l18-8-7 20-3.5-8.5L3 10Zm7.5 3.5L20 3',
+    warn: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 7v6m0 4v.1', edit: 'm4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1ZM14.5 5.5l4 4',
+    play: 'M6 3.5 20 12 6 20.5Z', restore: 'M3 4v6h6M3.3 10A9 9 0 1 1 5 17', download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+    layers: 'M12 3 2 8l10 5 10-5ZM2 12l10 5 10-5M2 16l10 5 10-5'
+};
+const icon = (name, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+exports.icon = icon;
+exports.logo = `<svg class="logo" viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><path transform="rotate(0 24 24)" d="M4 22C4 9 12 3 23 3C11 13 23 30 4 36Z"/><path transform="rotate(180 24 24)" d="M4 22C4 9 12 3 23 3C11 13 23 30 4 36Z"/><path d="M9 40C23 32 16 11 39 8C25 16 32 37 9 40Z"/></svg>`;
+const hardware = (os) => (0, exports.icon)(os === "linux" ? "server" : "pc", "lg");
+exports.hardware = hardware;
+exports.avatar = '<span class="avatar" aria-hidden="true">J</span>';
+const navIcon = (name) => `<span class="nav-symbol ${name}">${(0, exports.icon)(name)}</span>`;
+exports.navIcon = navIcon;
+
+},
+"./guide.js": (exports,require) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.guide = guide;
+const art_js_1 = require("./art.js");
+function esc(text) {
+    return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+const actions = [
+    ["chat", "一起聊，分开做", "简单问题直接问。耗时的工作交给后台，等结果时还能继续聊。", "newTask", "派发任务"],
+    ["route", "中途改要求", "在运行中的任务上补充要求。即使同一会话里有几项工作，也只会影响你选中的那一项。", "tasks", "看任务"],
+    ["shield", "确认关键操作", "先看执行设备、操作内容和影响范围，再决定批准或拒绝。可修改的参数会单独列出。", "approvals", "看审批"],
+    ["pc", "指定执行设备", "先确认哪台机器在线、支持哪些工具。涉及本地文件时，选文件所在的设备。", "devices", "选设备"],
+    ["folder", "找回成果", "从成果列表查看任务生成的文件，核对内容和来源。", "files", "看成果"],
+];
+function features(live) {
+    const intro = live
+        ? "当前使用同站点的调度服务。发送、取消和审批会提交给服务端。"
+        : "本地演示不会操作真实设备。试着派发「巡检云服务器」，再补充「只检查磁盘空间」。";
+    return `<p class="note section-gap">${intro}</p>
+    <section class="box section-gap">${actions.map(([symbol, title, text, action, label]) => `<div class="feature">
+        <span class="tile gray">${(0, art_js_1.icon)(symbol)}</span>
+        <div class="grow"><h3>${title}</h3><p>${text}</p></div>
+        <button class="link" data-act="${action}">${label}${(0, art_js_1.icon)("right", "sm")}</button>
+      </div>`).join("")}</section>
+    <div class="section-head"><h2>谁在处理我的消息？</h2></div>
+    <p>Router（调度员）找到会话，判断该直接回答还是派发任务。Worker（执行端）在选定的设备上处理任务，回报进度并交付成果。</p>`;
+}
+const timestamp = 1797652800000;
+const endpoints = [
+    {
+        method: "POST", path: "/v1/sessions", title: "新建会话",
+        note: "首次发消息前创建会话。可用 preferredNodeId（首选设备）和 preferredEngine（首选引擎）指定执行位置。",
+        input: { channel: "web_client", senderId: "user-1", conversationKey: "web-1", title: "巡检服务器", preferredNodeId: "cloud" },
+        output: { sessionId: "s-102", nodeId: "cloud", engine: "pi", createdAt: timestamp },
+    },
+    {
+        method: "POST", path: "/v1/messages", title: "发消息或补充要求",
+        note: "默认自动调度。查询参数 intent 可选 chat（只聊天）或 task（派任务）。给现有任务追加要求时，在 anchor（定位信息）里指定会话和任务，示例如下。受理成功后仍需等待任务更新。",
+        input: {
+            messageId: "m-2", channel: "web_client", senderId: "user-1", conversationKey: "web-1",
+            text: "只检查磁盘空间", attachments: [], receivedAt: timestamp,
+            anchor: { clientSessionId: "s-102", explicitTaskId: "t-102", explicitCommand: "steer" },
+        },
+        output: {
+            accepted: true, sessionId: "s-102", turnId: "turn-2",
+            routeDecision: { mode: "fast_table", action: "steer_worker", targetNodeId: "cloud", activeTaskId: "t-102", engine: "pi", reason: "按任务编号追加要求" },
+        },
+    },
+    {
+        method: "POST", path: "/v1/attachments", title: "添加附件",
+        note: "使用 multipart/form-data（文件表单）发送 file 字段，随后把返回的引用放进消息的 attachments（附件列表）。本地演示只记录文件名。",
+        output: { kind: "file", uri: "file://upload/01", name: "检查项.txt", mimeType: "text/plain" },
+    },
+    {
+        method: "GET", path: "/v1/sessions?include=messages", title: "加载历史会话",
+        note: "每个会话带消息列表。若 nextCursor（下一页游标）有值，继续使用 cursor 参数读取下一页。",
+        output: { items: [{ sessionId: "s-102", title: "巡检服务器", channel: "web_client", messages: [
+                        { role: "holt", text: "已分配给云服务器。", timestamp, taskId: "t-102" },
+                    ] }], nextCursor: null },
+    },
+    {
+        method: "GET", path: "/v1/tasks?include=timeline", title: "读取任务与进度",
+        note: "任务快照带可选的 timeline（执行记录），分页方式与会话相同。根据 taskId（任务编号）更新各页面上的同一项工作。",
+        output: { items: [{
+                    taskId: "t-102", sessionId: "s-102", nodeId: "cloud", engine: "pi", goal: "巡检云服务器",
+                    constraints: [], workspaceRef: "workspace:demo", memoryHints: [], createdAt: timestamp, updatedAt: timestamp,
+                    status: "running", summary: "检查磁盘空间", artifactRefs: [], timeline: [{ at: timestamp, text: "检查磁盘空间" }],
+                }], nextCursor: null },
+    },
+    {
+        method: "POST", path: "/v1/tasks/{taskId}/cancel", title: "请求取消",
+        note: "请求停止后续步骤。已完成的操作不会自动撤回。以任务的最终状态为准。",
+        input: { taskId: "t-102" }, output: { accepted: true },
+    },
+    {
+        method: "GET", path: "/v1/approvals", title: "获取审批记录",
+        note: "每项请求包含操作说明和风险等级。由服务端核验是否已处理、撤回或过期。",
+        output: [{ type: "approval.requested", approvalId: "ap-7", taskId: "t-102", sessionId: "s-102", nodeId: "cloud",
+                riskLevel: "L2_EXTERNAL_WRITE", actionSummary: "将巡检报告发送到项目群", timestamp, decision: null }],
+    },
+    {
+        method: "POST", path: "/v1/approvals/{approvalId}/decision", title: "提交审批决定",
+        note: "approve（批准）、reject（拒绝）或 edit_args（修改后批准）。仅在修改时提供 editedArgs（修改后的参数）。服务端需校验身份和允许修改的范围。",
+        input: { approvalId: "ap-7", decision: "reject", reason: "暂时只保留本地报告", decidedBy: "user-1", decidedAt: timestamp },
+        output: { accepted: true },
+    },
+    {
+        method: "GET", path: "/v1/nodes", title: "查询执行设备",
+        note: "返回设备状态、可用引擎和最后一次心跳时间。设备状态在连接期间还会通过事件更新。",
+        output: [{ nodeId: "cloud", label: "云服务器", os: "linux", status: "online", engines: ["pi", "agy"], tags: ["远程主机"], lastHeartbeatAt: timestamp }],
+    },
+    {
+        method: "GET", path: "/v1/artifacts", title: "预览成果",
+        note: "将成果地址编码后作为 uri 查询参数传入。服务端核对任务归属，再返回文件名与文本。",
+        input: { uri: "artifact://cloud/t-102/巡检报告.md" }, output: { name: "巡检报告.md", text: "磁盘已用 42%。" },
+    },
+    {
+        method: "SSE", path: "/v1/events", title: "接收实时更新",
+        note: "服务端通过事件流发送 session.delta（回复片段）、session.settled（完整回复）、task.updated（任务更新）、approval.requested（申请审批）、approval.resolved（审批结果）和 node.heartbeat（设备心跳）。每条事件应使用唯一的事件编号。",
+        output: { type: "task.updated", taskId: "t-102", sessionId: "s-102", nodeId: "cloud", engine: "pi",
+            status: "done", summary: "已生成巡检报告", artifactRefs: ["artifact://cloud/t-102/巡检报告.md"], timestamp },
+    },
+];
+function payload(label, value) {
+    if (value == null)
+        return "";
+    const text = JSON.stringify(value, null, 2) ?? "";
+    return `<div><h4>${label}</h4><pre>${esc(text)}</pre></div>`;
+}
+function row(method, path, title, content) {
+    const tone = method === "GET" ? "get" : method === "SSE" ? "sse" : "post";
+    return `<details><summary>
+    <span class="method ${tone}">${esc(method)}</span>
+    <span class="refrow"><span class="mono">${esc(path)}</span><strong>${esc(title)}</strong></span>
+    ${(0, art_js_1.icon)("right", "sm arrow")}
+  </summary><div class="explain">${content}</div></details>`;
+}
+function api() {
+    return `<p class="note section-gap">这是网页约定的接口。真实请求需要同站点部署调度服务。展开各行可以查看示例。</p>
+    <div class="section-head"><h2>接口清单</h2><button class="link" data-act="docTab" data-id="log">操作记录${(0, art_js_1.icon)("right", "sm")}</button></div>
+    <div class="box">${endpoints.map(e => row(e.method, e.path, e.title, `<p>${esc(e.note)}</p>`
+        + payload(e.method === "GET" ? "查询参数" : "提交示例", e.input)
+        + payload(e.method === "SSE" ? "事件内容" : "返回示例", e.output))).join("")}</div>
+    <p class="small section-gap">GET（读取）　POST（提交）　SSE（服务端持续推送）</p>`;
+}
+function log(entries, live) {
+    if (!entries.length) {
+        return `<div class="zero"><span class="tile gray">${(0, art_js_1.icon)("code")}</span><h3>还没有操作记录</h3>
+      <p>发一条消息，再回来查看请求与回复。</p>
+      <button class="plain mini" data-act="newTask">派发任务</button></div>`;
+    }
+    const hint = live ? "服务模式只展示接口路径、状态码和事件时间。" : "以下为本地模拟数据。展开一条记录查看详情。";
+    const items = [...entries].sort((a, b) => b.at - a.at).map(e => {
+        const date = new Date(e.at).toLocaleTimeString("zh-CN", { hour12: false });
+        const body = live ? "" : payload("请求", e.request);
+        return row(e.method, live ? e.path.split("?")[0] : e.path, date, body + payload(e.method === "SSE" ? "事件" : "返回", e.result));
+    });
+    return `<div class="row spread wrap section-gap"><p>${hint}</p>
+    <button class="plain mini" data-act="clearLog">清空记录</button></div>
+    <div class="box section-gap">${items.join("")}</div>`;
+}
+function guide(tab, entries, live) {
+    const selected = tab === "log" || tab === "api" ? tab : "guide";
+    const labels = { guide: "功能说明", api: "接口设计", log: "操作记录" };
+    const tabs = Object.entries(labels).map(([id, label]) => `<button data-act="docTab" data-id="${id}" aria-pressed="${id === selected}">${label}</button>`);
+    const content = selected === "guide" ? features(live) : selected === "api" ? api() : log(entries, live);
+    return `<div class="page reference">
+    <button class="link back" data-act="back">${(0, art_js_1.icon)("back", "sm")}返回</button>
+    <div class="pagehead"><h1>功能与接口</h1></div>
+    <div class="tabs" role="group" aria-label="帮助内容">${tabs.join("")}</div>
+    ${content}
+  </div>`;
+}
+
+},
+"./library.js": (exports,require) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.devices = devices;
+exports.approvals = approvals;
+exports.fileRows = fileRows;
+exports.files = files;
+const art_js_1 = require("./art.js");
+function esc(s) {
+    return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+const dates = new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+});
+const date = (at) => Number.isFinite(new Date(at).getTime()) ? dates.format(at) : "";
+const heading = (title, description) => `<div class="row spread pagehead"><div><h1>${title}</h1><p>${description}</p></div></div>`;
+const empty = (symbol, title, detail) => `<div class="zero"><span class="tile gray">${(0, art_js_1.icon)(symbol)}</span><h3>${title}</h3><p>${detail}</p></div>`;
+function devices(db) {
+    const availability = { online: "在线", degraded: "连接不稳", offline: "离线" };
+    const system = { windows: "Windows", macos: "macOS", linux: "Linux" };
+    const engine = { pi: "Pi", codex: "Codex", agy: "Antigravity" };
+    const counts = new Map();
+    for (const t of db.tasks) {
+        if (["queued", "running", "waiting_approval"].includes(t.status)) {
+            counts.set(t.nodeId, (counts.get(t.nodeId) ?? 0) + 1);
+        }
+    }
+    const online = db.nodes.filter(n => n.status === "online").length;
+    const rows = db.nodes.map(n => {
+        const tools = n.engines.map(e => engine[e]).join("、") || "尚无可用工具";
+        const total = counts.get(n.nodeId) ?? 0;
+        return `<button class="unit" data-act="device" data-id="${esc(n.nodeId)}">
+      <span class="tile">${(0, art_js_1.hardware)(n.os)}</span>
+      <span class="grow">
+        <b class="clip">${esc(n.label)}</b>
+        <small><span class="clip">${system[n.os]} · ${esc(tools)}</span></small>
+      </span>
+      ${total ? `<span class="muted small">${total} 项任务</span>` : ""}
+      <span class="live ${esc(n.status)}"><i class="dot"></i>${availability[n.status]}</span>
+      ${(0, art_js_1.icon)("right", "sm muted")}</button>`;
+    });
+    return `<div class="page">${heading("我的设备", `${online} 台在线，共 ${db.nodes.length} 台。选择设备查看任务或指定执行位置。`)}
+    <div class="box">${rows.join("") || empty("pc", "暂无设备", "执行端接入调度服务后会显示在这里。")}</div></div>`;
+}
+function outcome(a, now) {
+    if (a.withdrawn)
+        return "已撤回";
+    if (a.decision)
+        return { approve: "已批准", edit_args: "修改后批准", reject: "已拒绝" }[a.decision];
+    if (a.expiresAt !== undefined && a.expiresAt <= now)
+        return "已过期";
+    return "";
+}
+function approvals(db, tab) {
+    const now = Date.now();
+    const closed = tab === "closed";
+    const items = db.approvals.map(a => ({ a, result: outcome(a, now), at: a.decidedAt ?? a.timestamp }));
+    const pending = items.filter(i => !i.result).length;
+    const tasks = new Map(db.tasks.map(t => [t.taskId, t]));
+    const rows = items.filter(i => Boolean(i.result) === closed).sort((a, b) => b.at - a.at)
+        .map(({ a, result, at }) => {
+        const match = tasks.get(a.taskId);
+        const t = match && match.sessionId === a.sessionId && match.nodeId === a.nodeId ? match : undefined;
+        const context = [t?.title || t?.goal || a.taskId, a.repo, a.branch].filter(Boolean).join(" · ");
+        const action = closed && t ? "task" : "approveView";
+        const urgent = a.riskLevel === "L3_HIGH_SENSITIVE";
+        const state = closed ? (a.decision === "reject" ? "failed" : a.decision ? "done" : "")
+            : urgent ? "failed" : "waiting_approval";
+        return `<button class="unit" data-act="${action}" data-id="${esc(action === "task" ? a.taskId : a.approvalId)}">
+        <span class="tile ${closed ? "gray" : "gold"}">${(0, art_js_1.icon)("shield")}</span>
+        <span class="grow"><b class="clip">${esc(a.actionSummary)}</b>
+          <small><span class="clip">${date(at)} · ${esc(context)}</span></small></span>
+        <span class="state ${state}">${result || (urgent ? "高风险审批" : "查看请求")} ${(0, art_js_1.icon)("right", "sm")}</span>
+      </button>`;
+    });
+    const blank = closed ? empty("clock", "还没有审批记录", "处理过的请求会保留在这里。")
+        : empty("done", "没有待审批的操作", "需要你确认时，相关任务会暂停并出现在这里。");
+    return `<div class="page">${heading("审批中心", "核对执行设备、操作内容和影响范围。每次批准只对本次请求有效。")}
+    <div class="row fields"><div class="tabs">
+      <button data-act="filter" data-id="open" aria-pressed="${!closed}">待审批 · ${pending}</button>
+      <button data-act="filter" data-id="closed" aria-pressed="${closed}">审批记录 · ${items.length - pending}</button>
+    </div></div><div class="box">${rows.join("") || blank}</div></div>`;
+}
+function fileRows(db, query) {
+    const needle = query.trim().toLowerCase();
+    const rows = [];
+    const seen = new Set();
+    const devices = new Map(db.nodes.map(n => [n.nodeId, n.label]));
+    for (const task of [...db.tasks].sort((a, b) => b.updatedAt - a.updatedAt)) {
+        for (const uri of task.artifactRefs) {
+            if (seen.has(uri) || !uri.startsWith(`artifact://${task.nodeId}/${task.taskId}/`))
+                continue;
+            const name = uri.split("/").pop();
+            if (!name)
+                continue;
+            seen.add(uri);
+            const title = task.title || task.goal;
+            if (![name, title, task.goal, task.taskId].some(s => s.toLowerCase().includes(needle)))
+                continue;
+            const byline = [date(task.updatedAt), devices.get(task.nodeId) || task.nodeId, title].join(" · ");
+            rows.push(`<button class="unit" data-act="artifact" data-id="${esc(uri)}">
+        <span class="tile purple">${(0, art_js_1.icon)("doc")}</span>
+        <span class="grow"><b class="clip">${esc(name)}</b>
+          <small><span class="clip">${esc(byline)}</span></small></span>
+        <span class="row quiet small">预览 ${(0, art_js_1.icon)("right", "sm")}</span>
+      </button>`);
+        }
+    }
+    if (rows.length)
+        return rows.join("");
+    return needle ? empty("search", "没有匹配的成果", "试试其他文件名或任务关键词。")
+        : empty("folder", "还没有任务成果", "任务生成的报告、文档等文件会集中出现在这里。");
+}
+function files(db, query) {
+    return `<div class="page">${heading("任务成果", "按任务最近更新时间排列，选择文件查看内容。")}
+    <div class="row fields"><label class="field search">${(0, art_js_1.icon)("search", "sm")}
+      <input id="query" type="search" value="${esc(query)}" placeholder="搜索文件名或任务" aria-label="搜索文件名或任务">
+    </label></div>
+    <div class="box" id="results" aria-live="polite">${fileRows(db, query)}</div></div>`;
+}
+
+},
+"./details.js": (exports,require) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.taskDetail = taskDetail;
+exports.approvalDetail = approvalDetail;
+exports.deviceDetail = deviceDetail;
+const art_js_1 = require("./art.js");
+const engines = { pi: "Pi", codex: "Codex", agy: "Antigravity" };
+const sources = { web_client: "网页", feishu: "飞书", telegram: "Telegram", cli: "命令行" };
+const statuses = {
+    queued: "排队中", running: "运行中", waiting_approval: "待审批",
+    done: "已完成", failed: "失败", cancelled: "已取消",
+};
+const risks = {
+    L0_READ: "L0 · 只读", L1_LOCAL_REVERSIBLE: "L1 · 本地可撤销",
+    L2_EXTERNAL_WRITE: "L2 · 对外写入", L3_HIGH_SENSITIVE: "L3 · 高敏感操作",
+};
+const decisions = { approve: "已批准", reject: "已拒绝", edit_args: "修改后批准" };
+const dateTime = new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+});
+function date(ms) {
+    return Number.isFinite(new Date(ms).valueOf()) ? dateTime.format(ms) : "时间未知";
+}
+function esc(value) {
+    return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+function button(action, id, label, cls = "plain", symbol, disabled = false) {
+    return `<button type="button" class="${cls}" data-act="${action}" data-id="${esc(id)}"${disabled ? " disabled" : ""}>${symbol ? (0, art_js_1.icon)(symbol, "sm") : ""}${esc(label)}</button>`;
+}
+function info(label, value) {
+    return `<div class="info-line"><span>${esc(label)}</span><span class="flow">${esc(value)}</span></div>`;
+}
+function state(t) {
+    return `<span class="state ${esc(t.status)}"><i class="dot"></i>${esc(statuses[t.status])}</span>`;
+}
+function nodeLabel(db, id) {
+    return db.nodes.find(n => n.nodeId === id)?.label || id;
+}
+function output(t) {
+    if (!t.artifactRefs.length)
+        return "";
+    const files = t.artifactRefs.map(uri => `<button type="button" data-act="artifact" data-id="${esc(uri)}" class="row unit artifact">
+      ${(0, art_js_1.icon)("doc")}<span class="grow file-name">${esc(uri.split("/").pop() || uri)}</span>
+      <span class="small muted">预览</span>${(0, art_js_1.icon)("right", "sm")}
+    </button>`);
+    return `<section class="block"><h3>任务成果</h3>${files.join("")}</section>`;
+}
+function resolution(a) {
+    if (a.withdrawn)
+        return "已撤回";
+    if (a.decision)
+        return decisions[a.decision];
+    if (a.expiresAt !== undefined && a.expiresAt <= Date.now())
+        return "已过期";
+    return "";
+}
+function related(t, a) {
+    return t.taskId === a.taskId && t.nodeId === a.nodeId && t.sessionId === a.sessionId;
+}
+function timeline(t) {
+    const events = [...(t.timeline ?? [])];
+    if (t.summary && events.at(-1)?.text !== t.summary)
+        events.push({ at: t.updatedAt, text: t.summary });
+    if (!events.length)
+        return "";
+    return `<section class="block"><h3>执行记录</h3><ol class="track">${events.map(e => `<li><span class="flow grow">${esc(e.text)}</span><time>${date(e.at)}</time></li>`).join("")}</ol></section>`;
+}
+function taskDetail(t, db, live) {
+    const session = db.sessions.find(s => s.sessionId === t.sessionId);
+    const open = ["queued", "running", "waiting_approval"].includes(t.status);
+    const gates = db.approvals.filter(a => related(t, a));
+    const pending = gates.filter(a => !resolution(a));
+    const history = gates.filter(a => !!resolution(a));
+    const title = t.title || t.goal;
+    let approval = "";
+    if (t.status === "waiting_approval") {
+        approval = pending.length ? pending.map(a => `<section class="approval"><div class="row">${(0, art_js_1.icon)("shield")}<b>需要你确认</b></div>
+        <p class="flow">${esc(a.actionSummary)}</p>${button("approveView", a.approvalId, "查看审批", "primary mini")}
+      </section>`).join("") : `<p class="note block">没有可处理的审批，请刷新查看最新进度。</p>`;
+    }
+    const historyRows = history.map(a => button("approveView", a.approvalId, resolution(a) + " · " + a.actionSummary, "link", "shield")).join("");
+    const advance = !live && t.status === "running"
+        ? `<div class="note block row wrap"><span class="grow">模拟执行端回报进度</span>${button("advance", t.taskId, "演示下一步", "plain mini", "play")}</div>`
+        : "";
+    return {
+        title: "任务详情",
+        body: `<div class="row spread wrap">${state(t)}<span class="mono muted">#${esc(t.taskId)}</span></div>
+      <h2 class="item-title">${esc(title)}</h2>
+      ${title === t.goal ? "" : `<p class="quiet flow">${esc(t.goal)}</p>`}
+      <div class="block">
+        ${info("执行设备", nodeLabel(db, t.nodeId) + " · " + engines[t.engine])}
+        ${session ? info("会话来源", sources[session.channel]) : ""}
+        ${info("接收时间", date(t.createdAt))}
+        ${t.constraints.length ? info("执行限制", t.constraints.join("\n")) : ""}
+      </div>
+      ${approval}
+      ${timeline(t)}
+      ${historyRows ? `<div class="block stack">${historyRows}</div>` : ""}
+      ${output(t)}
+      ${advance}`,
+        actions: [
+            open ? button("cancelCheck", t.taskId, "取消任务", "ghost neg") + '<span class="spacer"></span>' : "",
+            session ? button("session", t.sessionId, "回到会话", "plain", "chat") : button("close", "", "关闭"),
+            t.status === "running" ? button("steer", t.taskId, "补充要求", "primary", "edit") : "",
+            t.status === "failed" || t.status === "cancelled" ? button("retry", t.taskId, "重新派发", "primary", "restore") : "",
+        ].join(""),
+    };
+}
+function approvalDetail(a, db, live) {
+    const t = db.tasks.find(t => related(t, a));
+    const outcome = resolution(a);
+    const stale = !outcome && t?.status !== "waiting_approval";
+    const canDecide = !outcome && !stale;
+    const branch = a.branch?.trim() ? a.branch : "";
+    const notice = outcome ? "此请求" + outcome + "，无法再次处理。"
+        : stale ? "任务状态已变化，请刷新后核对。"
+            : live ? "仅批准本次操作。提交前请核对目标与影响范围。"
+                : "批准只对本次请求有效。拒绝会保留本地成果。演示不会操作真实设备。";
+    const branchField = canDecide && branch
+        ? `<label class="form block">目标分支（可修改）
+         <input class="field" id="branch" maxlength="71" value="${esc(branch)}" autocomplete="off" spellcheck="false" aria-describedby="branch-error">
+       </label>`
+        : branch ? info("目标分支", branch) : "";
+    const actions = a.withdrawn || a.decision
+        ? button("close", "", "关闭")
+        : button("reject", a.approvalId, "拒绝", "plain neg", "", !canDecide)
+            + button("confirm", a.approvalId, "批准本次", "primary", "check", !canDecide);
+    return {
+        title: "审批详情",
+        body: `<div class="row spread wrap"><span class="state ${a.riskLevel === "L3_HIGH_SENSITIVE" ? "failed" : "waiting_approval"}">${(0, art_js_1.icon)("shield")}${esc(risks[a.riskLevel])}</span>
+        <span class="muted small">${date(a.timestamp)} 发起</span></div>
+      <h2 class="item-title">${esc(a.actionSummary)}</h2>
+      ${a.details ? `<p class="quiet flow">${esc(a.details)}</p>` : ""}
+      <div class="block">
+        ${info("所属任务", t?.title || t?.goal || a.taskId)}
+        ${info("执行设备", nodeLabel(db, a.nodeId) + (t ? " · " + engines[t.engine] : ""))}
+        ${a.repo ? info("目标仓库", a.repo) : ""}
+        ${a.expiresAt !== undefined ? info("到期时间", date(a.expiresAt)) : ""}
+        ${a.decidedAt !== undefined ? info("处理时间", date(a.decidedAt)) : ""}
+        ${branchField}
+      </div>
+      <div class="form-error" role="alert" id="branch-error"></div>
+      <div class="note block">${esc(notice)}</div>
+      ${t ? output(t) : ""}`,
+        actions: (t ? button("task", t.taskId, "查看任务", "ghost") + '<span class="spacer"></span>' : "") + actions,
+    };
+}
+function deviceDetail(n, db) {
+    const tasks = db.tasks.filter(t => t.nodeId === n.nodeId && ["queued", "running", "waiting_approval"].includes(t.status));
+    const assignable = n.status === "online" && n.engines.length > 0;
+    const status = { online: "在线", degraded: "连接不稳", offline: "离线" }[n.status];
+    const os = { macos: "macOS", windows: "Windows", linux: "Linux" }[n.os];
+    const rows = tasks.map(t => `<button type="button" data-act="task" data-id="${esc(t.taskId)}" class="unit">
+    <span class="grow"><b class="clip">${esc(t.title || t.goal)}</b><small>${esc(engines[t.engine])} · ${date(t.updatedAt)}</small></span>${state(t)}
+    </button>`).join("");
+    return {
+        title: "设备详情",
+        body: `<div class="row">
+        <span class="tile">${(0, art_js_1.icon)(n.os === "linux" ? "server" : "pc", "lg")}</span>
+        <div class="grow"><h2>${esc(n.label)}</h2><p class="small muted">${esc([os, ...n.tags].join(" · "))}</p></div>
+        <span class="live ${esc(n.status)}"><i class="dot"></i>${esc(status)}</span>
+      </div>
+      <div class="block">
+        ${info("执行引擎", n.engines.map(e => engines[e]).join("、") || "暂无可用引擎")}
+        ${info("设备编号", n.nodeId)}
+        ${info("最近心跳", date(n.lastHeartbeatAt))}
+      </div>
+      <section class="block">
+        <h3>未结束的任务 · ${tasks.length}</h3>
+        ${rows ? `<div class="box">${rows}</div>` : '<p class="quiet">这台设备上没有未结束的任务。</p>'}
+      </section>
+      ${assignable ? "" : '<p class="note block">当前无法派活，设备在线并且有可用引擎时可重新选择。</p>'}`,
+        actions: assignable ? button("assign", n.nodeId, "在此设备派活", "primary", "plus") : button("close", "", "关闭"),
+    };
+}
+
+},
+"./panels.js": (exports,require) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.prefs = prefs;
+exports.refreshPrefs = refreshPrefs;
+exports.settings = settings;
+exports.matches = matches;
+const art_js_1 = require("./art.js");
+const ui_js_1 = require("./ui.js");
+function prefs(ctx, pick = false) {
+    const d = ctx.draft;
+    const choices = Object.entries(ui_js_1.modes).map(([id, label], i) => `<label class="opt">
+    <input type="radio" name="intent" value="${id}" ${(pick ? "task" : d.intent) === id ? "checked" : ""}>
+    <span><b>${label}</b><small>${["根据内容决定直接回答还是交给后台。", "只把消息留在当前对话。", "新建一项后台任务，独立跟踪进度。"][i]}</small></span></label>`);
+    const options = ctx.db.nodes.map(n => `<option value="${(0, ui_js_1.esc)(n.nodeId)}" ${n.nodeId === d.nodeId ? "selected" : ""} ${n.status === "online" && n.engines.length ? "" : "disabled"}>${(0, ui_js_1.esc)(n.label)}${n.status === "offline" ? "（离线）" : n.status === "degraded" ? "（连接不稳）" : !n.engines.length ? "（无引擎）" : ""}</option>`);
+    return { title: pick ? "选择执行设备" : "调度方式", body: `<div class="stack">
+    <div class="stack" ${pick ? "hidden" : ""}>${choices.join("")}</div>
+    <div class="stack" id="taskPrefs">
+      <label class="form">执行设备<select id="host" class="field"><option value="">自动选择在线设备</option>${options.join("")}</select></label>
+      <label class="form" id="toolField">执行引擎<select id="engine" class="field"></select></label>
+    </div><div class="small muted">仅对下一条消息生效。指定设备会新建后台任务。</div></div>`,
+        actions: (0, ui_js_1.btn)("close", "取消") + (0, ui_js_1.btn)("applyPrefs", "应用", "primary") };
+}
+function refreshPrefs(ctx) {
+    const host = document.querySelector("#host");
+    const n = ctx.db.nodes.find(n => n.nodeId === host.value);
+    document.getElementById("taskPrefs").hidden = document.querySelector("input[name=intent]:checked").value === "chat";
+    document.getElementById("toolField").hidden = !n;
+    document.getElementById("engine").innerHTML = '<option value="">自动选择工具</option>' +
+        (n?.engines.map(e => `<option value="${e}" ${e === ctx.draft.engine ? "selected" : ""}>${ui_js_1.engines[e]}</option>`).join("") ?? "");
+}
+function settings(ctx, remember) {
+    const http = location.protocol.startsWith("http");
+    return { title: "工作区设置", body: `<div class="stack">
+    <div class="settings-line"><b>外观</b>${(0, ui_js_1.tabs)("setTheme", { system: "跟随系统", light: "浅色", dark: "深色" }, ctx.theme)}</div>
+    <div class="line"></div><div class="settings-line"><b>当前模式</b><span class="quiet">${ctx.live ? "同站点调度服务" : "本地演示"}</span></div>
+    <p class="note">${ctx.live ? "请求只发送到当前站点。真实操作由服务端校验身份和权限。" : "本地演示使用示例数据和关键词分流，附件只显示文件名。点「演示下一步」模拟执行结果。"}${http ? "" : " 服务模式需在提供 /v1 接口的站点下打开。"}</p>
+    ${!ctx.live ? `<label class="opt"><input type="checkbox" id="remember" ${remember ? "checked" : ""}><span>在此浏览器保存演示进度<small>默认只在当前标签页保留。开启后会保存演示对话、任务和审批记录。</small></span></label>` : ""}
+    ${http ? (0, ui_js_1.btn)("changeMode", ctx.live ? "切回本地演示" : "连接同站点服务", "plain", "route") : ""}
+    <div class="line"></div>
+    <div class="settings-line"><span>搜索工作区</span><kbd>Ctrl / ⌘ + K</kbd></div>
+    <div class="settings-line"><span>在输入框中换行</span><kbd>Shift + Enter</kbd></div>
+    ${(0, ui_js_1.btn)("log", "功能与接口记录", "plain", "book")}</div>`,
+        actions: (!ctx.live ? (0, ui_js_1.btn)("resetCheck", "重置演示", "ghost neg", "restore") + '<span class="spacer"></span>' : "") + (0, ui_js_1.btn)("close", "完成", "primary") };
+}
+function matches(ctx, text, onlySessions) {
+    const q = text.toLowerCase().trim();
+    const db = ctx.db;
+    const out = [];
+    function item(act, id, sym, title, byline) {
+        out.push(`<button data-act="${act}" ${(0, ui_js_1.key)(id)} class="unit"><span class="tile">${(0, art_js_1.icon)(sym)}</span>
+      <span class="grow"><b class="clip">${(0, ui_js_1.esc)(title)}</b><small class="clip">${(0, ui_js_1.esc)(byline)}</small></span>${(0, art_js_1.icon)("right", "sm muted")}</button>`);
+    }
+    const has = (...strings) => strings.some(s => s?.toLowerCase().includes(q));
+    if (!onlySessions && !q) {
+        item("new", "", "compose", "新建会话", "开始新的对话");
+        item("tasks", "", "tasks", "任务中心", "搜索任务和进度");
+        item("approvals", "", "shield", "待我审批", "确认需要授权的操作");
+    }
+    for (const s of db.sessions) {
+        if (out.length >= 100)
+            break;
+        const hit = s.messages.find(m => has(m.text));
+        const name = (0, ui_js_1.sessionName)(ctx, s);
+        if (hit || has(name))
+            item("session", s.sessionId, "chat", name, "会话 · " + (hit?.text || s.messages.at(-1)?.text || s.title));
+    }
+    if (!onlySessions && q) {
+        for (const t of db.tasks) {
+            if (has(t.title, t.goal, t.taskId, t.summary))
+                item("task", t.taskId, "tasks", (0, ui_js_1.taskTitle)(t), "任务 · " + (t.summary || t.taskId));
+            for (const uri of t.artifactRefs)
+                if (has(uri))
+                    item("artifact", uri, "doc", uri.split("/").at(-1), "成果 · " + (0, ui_js_1.taskTitle)(t));
+        }
+        for (const n of db.nodes)
+            if (has(n.label, n.nodeId, ...n.engines))
+                item("device", n.nodeId, "pc", n.label, "设备");
+    }
+    return out.slice(0, 100).join("") || (0, ui_js_1.empty)("没有匹配结果", "试试更短的关键词。");
+}
+
+},
+"./ui.js": (exports,require) => {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.state = exports.hhmm = exports.sessionName = exports.label = exports.taskTitle = exports.fresh = exports.shortcuts = exports.titles = exports.modes = exports.engines = exports.openApproval = exports.active = exports.empty = exports.tabs = exports.link = exports.ib = exports.btn = exports.key = exports.esc = void 0;
+exports.sidebar = sidebar;
+exports.header = header;
+exports.composer = composer;
+exports.rows = rows;
+exports.home = home;
+exports.tasks = tasks;
+exports.conversation = conversation;
+const art_js_1 = require("./art.js");
+const esc = (input) => String(input ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+exports.esc = esc;
+const key = (id) => `data-id="${(0, exports.esc)(id)}"`;
+exports.key = key;
+const btn = (act, text, cls = "plain", name = "", id = "", attrs = "") => `<button class="${cls}" data-act="${act}" ${(0, exports.key)(id)} ${attrs}>${name ? (0, art_js_1.icon)(name, "sm") : ""}${text}</button>`;
+exports.btn = btn;
+const ib = (act, name, label, id = "", cls = "") => (0, exports.btn)(act, (0, art_js_1.icon)(name), "icobtn " + cls, "", id, `title="${(0, exports.esc)(label)}" aria-label="${(0, exports.esc)(label)}"`);
+exports.ib = ib;
+const link = (act, text, id = "") => (0, exports.btn)(act, text + (0, art_js_1.icon)("right", "sm"), "link", "", id);
+exports.link = link;
+const tabs = (act, labels, current) => `<div class="tabs">${Object.entries(labels).map(([k, v]) => (0, exports.btn)(act, v, "", "", k, `aria-pressed="${current === k}"`)).join("")}</div>`;
+exports.tabs = tabs;
+const empty = (title, hint, call = "") => `<div class="zero">${(0, art_js_1.icon)("layers", "xl")}<h3>${title}</h3><p>${hint}</p>${call}</div>`;
+exports.empty = empty;
+const active = (t) => t.status === "running" || t.status === "queued";
+exports.active = active;
+const openApproval = (a) => !a.decision && !a.withdrawn && (a.expiresAt == null || a.expiresAt > Date.now());
+exports.openApproval = openApproval;
+exports.engines = { codex: "Codex", pi: "Pi", agy: "Antigravity" };
+exports.modes = { auto: "自动调度", chat: "仅聊天", task: "派发任务" };
+exports.titles = { home: "工作台", tasks: "任务中心", approvals: "待我审批", devices: "我的设备", files: "成果库", chat: "新建会话", docs: "功能与接口" };
+const symbols = { queued: "clock", running: "load", waiting_approval: "shield", done: "done", failed: "warn", cancelled: "stop" };
+const labels = { queued: "排队中", running: "运行中", waiting_approval: "待审批", done: "已完成", failed: "失败", cancelled: "已取消" };
+exports.shortcuts = [
+    ["code", "审查代码", "帮我审查 Holt 最近的代码改动，列出需要优先处理的问题。"],
+    ["doc", "整理周报", "根据本周的任务记录整理开发周报，分成已完成、风险和下周计划。"],
+    ["pulse", "巡检服务器", "检查云服务器的磁盘空间和服务状态，只读检查，给我一份报告。"],
+];
+const fresh = () => ({ text: "", intent: "auto", nodeId: "", files: [] });
+exports.fresh = fresh;
+const taskTitle = (t) => t.title || t.goal;
+exports.taskTitle = taskTitle;
+const label = (db, id) => db.nodes.find(n => n.nodeId === id)?.label || id;
+exports.label = label;
+const sessionName = (ctx, s) => ctx.names.get(s.sessionId) || s.title || "未命名会话";
+exports.sessionName = sessionName;
+const hhmm = (at) => new Date(at).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+exports.hhmm = hhmm;
+function relative(at) {
+    const minutes = Math.floor((Date.now() - at) / 60000);
+    if (minutes < 1)
+        return "刚刚";
+    if (minutes < 60)
+        return minutes + " 分钟前";
+    if (minutes < 1440)
+        return Math.floor(minutes / 60) + " 小时前";
+    return new Date(at).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+function sidebar(ctx) {
+    const { db, page, pins } = ctx;
+    const items = [["home", "home"], ["tasks", "tasks"], ["approvals", "shield"], ["devices", "pc"], ["files", "folder"]];
+    const waiting = db.approvals.filter(exports.openApproval).length;
+    const recent = [...db.sessions].sort((a, b) => Number(pins.includes(b.sessionId)) - Number(pins.includes(a.sessionId)));
+    const shortcut = navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K";
+    return `<div class="side-wrap">
+    <div class="brand"><button class="wordmark" data-act="home">${art_js_1.logo}Holt</button>${(0, exports.ib)("menu", "panel", "收起侧栏")}</div>
+    <button class="lookup" data-act="search">${(0, art_js_1.icon)("search")}<span class="grow">搜索</span><kbd>${shortcut}</kbd></button>
+    <button class="nav nav-new" data-act="new">${(0, art_js_1.icon)("compose")}新建会话</button>
+    <nav class="navset">${items.map(([k, sym]) => `<button class="nav ${k === page ? "active" : ""}" data-act="${k}" ${k === page ? 'aria-current="page"' : ""}>${(0, art_js_1.navIcon)(sym)}<span class="grow">${exports.titles[k]}</span>
+      ${k === "approvals" && waiting ? '<span class="count">' + waiting + '</span>' : k === "tasks" ? '<span class="number">' + db.tasks.filter(exports.active).length + '</span>' : ""}</button>`).join("")}</nav>
+    <div class="history"><div class="row spread history-label">最近会话${(0, exports.ib)("search", "more", "查看所有会话", "sessions")}</div>
+    ${recent.slice(0, 10).map(s => {
+        const title = (0, exports.esc)((0, exports.sessionName)(ctx, s));
+        return `<button class="recent ${ctx.id === s.sessionId && page === "chat" ? "active" : ""}" title="${title}" data-act="session" ${(0, exports.key)(s.sessionId)}>${(0, art_js_1.icon)(pins.includes(s.sessionId) ? "pin" : s.channel === "feishu" ? "plane" : "chat")}<span class="clip">${title}</span></button>`;
+    }).join("") || '<p class="small muted">还没有会话</p>'}</div>
+    <div class="profile-area"><button class="profile" data-act="settings">${art_js_1.avatar}<span class="grow"><b>${ctx.live ? "个人工作区" : "Jayce Holt"}</b><small>${ctx.live ? "服务模式" : "个人工作区"}</small></span>${(0, art_js_1.icon)("gear")}</button></div>
+  </div>`;
+}
+function header(ctx) {
+    const { db, page, id, conn } = ctx;
+    const s = page === "chat" && db.sessions.find(x => x.sessionId === id);
+    const text = !ctx.live ? "本地演示" : conn === "online" ? "已连接" : conn === "connecting" ? "连接中" : "已断开";
+    return `<div class="row grow">${(0, exports.ib)("menu", "panel", "打开侧栏", "", "bar-menu")}<span class="page-title clip">${s ? (0, exports.esc)((0, exports.sessionName)(ctx, s)) : exports.titles[page]}</span>${s ? (0, exports.ib)("rename", "more", "会话选项", s.sessionId) : ""}</div>
+    <div class="row bar-tools">${(0, exports.btn)("settings", `<i class="dot ${!ctx.live ? "off" : conn === "online" ? "on" : "failed"}"></i><span>${text}</span>`, "env")}
+    ${(0, exports.ib)("reload", "restore", "刷新工作区", "", "reload")}
+    <span class="sep"></span>${(0, exports.ib)("theme", ctx.theme === "dark" ? "moon" : ctx.theme === "light" ? "sun" : "uni", "切换外观")}
+    ${(0, exports.btn)("docs", '<span>功能与接口</span>', "ghost book", "book", "", 'aria-label="功能与接口"')}</div>`;
+}
+function composer(ctx) {
+    const d = ctx.draft, t = ctx.db.tasks.find(t => t.taskId === d.target);
+    const choice = d.nodeId ? (0, exports.label)(ctx.db, d.nodeId) + (d.engine ? " · " + exports.engines[d.engine] : "") : exports.modes[d.intent];
+    const chip = (label, act, id) => `<span class="pill ${act === "untarget" ? "target" : ""}">${(0, art_js_1.icon)(act === "untarget" ? "route" : "doc", "sm")}<span class="clip">${(0, exports.esc)(label)}</span>${(0, exports.btn)(act, "", "", "close", id, 'aria-label="移除"')}</span>`;
+    return `<div class="composer"><div class="picks">${t ? chip("补充给「" + (0, exports.taskTitle)(t) + "」", "untarget", "") : ""}${d.files.map((f, i) => chip(f.name || "附件", "remove", String(i))).join("")}</div>
+    <textarea id="compose" maxlength="8000" aria-label="发送给 Holt" placeholder="${t ? "补充这项任务的要求…" : ctx.id ? "继续对话，或交代一项新任务…" : "给 Holt 发消息，或交代一项任务…"}" ${ctx.sending ? "readonly" : ""}>${(0, exports.esc)(d.text)}</textarea>
+    <div class="row compose-foot">${(0, exports.ib)("attach", "plus", ctx.live ? "添加附件" : "添加附件，仅显示文件名")}
+    ${t ? `<span class="modepick clip">${(0, exports.esc)((0, exports.label)(ctx.db, t.nodeId))} · ${exports.engines[t.engine]}</span>` : (0, exports.btn)("prefs", `<span class="clip">${(0, exports.esc)(choice)}</span>${(0, art_js_1.icon)("down", "chev")}`, "ghost modepick", d.nodeId ? "pc" : d.intent === "chat" ? "chat" : "route")}
+    <span class="spacer"></span>
+    ${!t && !d.nodeId && d.intent !== "chat" ? (0, exports.btn)("pickDevice", "选择设备", "ghost pickdevice", "pc") : ""}
+    ${(0, exports.btn)("send", (0, art_js_1.icon)(ctx.sending ? "load" : "up", ctx.sending ? "spin" : "lg"), "send", "", "", 'aria-label="发送" title="发送（回车）"' + (ctx.sending ? " disabled" : ""))}</div></div>`;
+}
+const quick = () => `<div class="row shortcuts wrap">${exports.shortcuts.map(([s, title], i) => (0, exports.btn)("quick", title, "shortcut", s, String(i))).join("")}</div>`;
+const rowState = (t) => (0, art_js_1.icon)(symbols[t.status], t.status === "running" ? "spin" : "");
+const state = (t) => `<span class="state ${t.status}">${rowState(t)}${labels[t.status]}</span>`;
+exports.state = state;
+function row(t, db) {
+    const approval = db.approvals.find(a => a.taskId === t.taskId && (0, exports.openApproval)(a));
+    const machine = (0, exports.esc)((0, exports.label)(db, t.nodeId));
+    return `<div class="job">
+    <button data-act="task" ${(0, exports.key)(t.taskId)} class="job-content" title="${(0, exports.esc)((0, exports.taskTitle)(t))}">
+      <span class="job-icon ${t.status}">${rowState(t)}</span>
+      <span class="grow"><b class="clip">${(0, exports.esc)((0, exports.taskTitle)(t))}</b><small class="clip">${(0, exports.esc)(t.summary || t.goal)}</small></span>
+      <span class="executor clip">${machine}<small class="clip">${exports.engines[t.engine]}</small></span>
+      ${!approval ? `<span class="result ${t.status}">${labels[t.status]}</span>` : ""}
+    </button>
+    ${approval ? (0, exports.btn)("approveView", "去审批" + (0, art_js_1.icon)("right", "sm"), "review-link", "", approval.approvalId) : ""}
+    <time title="${(0, exports.esc)(new Date(t.updatedAt).toLocaleString())}">${relative(t.updatedAt)}</time>
+  </div>`;
+}
+function rows(ctx, home = false) {
+    const { db, query, filter } = ctx;
+    const list = db.tasks.filter(t => home || (filter === "all" || (filter === "active" ? (0, exports.active)(t) : filter === "closed" ? ["failed", "cancelled"].includes(t.status) : t.status === filter))
+        && [t.title, t.goal, t.taskId, t.summary, (0, exports.label)(db, t.nodeId), exports.engines[t.engine]].join(" ").toLowerCase().includes(query.trim().toLowerCase().replace(/^#/, "")));
+    const order = (t) => !home ? 0 : t.status === "waiting_approval" ? 2 : (0, exports.active)(t) ? 1 : 0;
+    list.sort((a, b) => order(b) - order(a) || b.updatedAt - a.updatedAt);
+    return (home ? list.slice(0, 4) : list).map(t => row(t, db)).join("") || (0, exports.empty)(!db.tasks.length ? "还没有任务" : "没有匹配的任务", !db.tasks.length ? "从上方输入框开始，或选择一项快捷指令。" : "换一个关键词或状态试试。");
+}
+function home(ctx) {
+    const date = new Date(), hour = date.getHours();
+    const greeting = hour < 5 ? "晚上好" : hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
+    const online = ctx.db.nodes.filter(n => n.status === "online").length;
+    return `<div class="page home">
+    <div class="row spread greeting"><h1>${ctx.live ? "今天想做什么？" : greeting + "，Jayce"}</h1>
+    ${(0, exports.btn)("devices", `<i class="dot ${online ? "on" : "off"}"></i>${online} 台设备在线${(0, art_js_1.icon)("right", "sm")}`, "availability")}</div>
+    ${composer(ctx)}${quick()}
+    <section class="feed"><div class="row spread section-head"><h2>任务动态</h2>${(0, exports.link)("tasks", "全部任务")}</div>
+      <div class="jobs">${rows(ctx, true)}</div>
+    </section>
+  </div>`;
+}
+function tasks(ctx) {
+    return `<div class="page"><div class="pagehead row spread"><h1>任务中心</h1>${(0, exports.btn)("newTask", "派发任务", "primary", "plus")}</div>
+  <div class="row spread fields">${(0, exports.tabs)("filter", { all: "全部", active: "执行中", waiting_approval: "待审批", done: "已完成", closed: "已停止" }, ctx.filter)}
+    <label class="field search">${(0, art_js_1.icon)("search", "sm")}<input type="search" id="query" placeholder="搜索任务、工具或设备" value="${(0, exports.esc)(ctx.query)}" aria-label="搜索任务或设备"></label></div>
+    <div class="jobs" id="results">${rows(ctx)}</div></div>`;
+}
+function card(t, ctx) {
+    const id = t.taskId;
+    const a = ctx.db.approvals.find(a => a.taskId === id && (0, exports.openApproval)(a));
+    return `<div class="box response">
+    <button class="unit" data-act="task" ${(0, exports.key)(id)}><span class="grow"><b class="clip">${(0, exports.esc)((0, exports.taskTitle)(t))}</b>
+    <small class="clip">${(0, exports.esc)((0, exports.label)(ctx.db, t.nodeId))} · ${exports.engines[t.engine]}</small></span>${(0, exports.state)(t)}</button>
+    <div class="current-step">${(0, exports.esc)(t.summary)}</div>
+    <div class="row actions wrap">${(0, exports.btn)("task", "任务详情", "plain mini", "", id)}
+      ${t.status === "running" ? (0, exports.btn)("steer", "补充要求", "plain mini", "edit", id) + (ctx.live ? "" : (0, exports.btn)("advance", "演示下一步", "primary mini", "play", id)) : ""}
+      ${a ? (0, exports.btn)("approveView", "查看审批", "primary mini", "shield", a.approvalId) : ""}
+      ${["failed", "cancelled"].includes(t.status) ? (0, exports.btn)("retry", "重新派发", "plain mini", "restore", id) : ""}
+      ${t.artifactRefs[0] ? (0, exports.btn)("artifact", "查看成果", "plain mini", "doc", t.artifactRefs[0]) : ""}</div></div>`;
+}
+function conversation(ctx) {
+    const s = ctx.db.sessions.find(s => s.sessionId === ctx.id);
+    if (!s)
+        return `<div class="page chat empty">${art_js_1.logo}<h1>${ctx.draft.nodeId ? "派给 " + (0, exports.esc)((0, exports.label)(ctx.db, ctx.draft.nodeId)) : ctx.draft.intent === "task" ? "准备派什么任务？" : "有什么我能帮忙的？"}</h1>${composer(ctx)}${quick()}</div>`;
+    const seen = new Set();
+    const messages = s.messages.map((m, i) => {
+        const t = m.taskId ? ctx.db.tasks.find(t => t.taskId === m.taskId && t.sessionId === s.sessionId) : undefined;
+        if (m.role === "user")
+            return `<div class="bubble">${t ? '<div class="edition">补充给 ' + (0, exports.esc)((0, exports.taskTitle)(t)) + '</div>' : ""}<div class="flow">${(0, exports.esc)(m.text)}</div>
+    ${m.attachments?.length ? `<div class="small quiet">附件 · ${m.attachments.map(a => (0, exports.esc)(a.name || "文件")).join("、")}</div>` : ""}</div>`;
+        const taskCard = t && !seen.has(t.taskId) ? card(t, ctx) : "";
+        if (t)
+            seen.add(t.taskId);
+        return `<div class="answer">${art_js_1.logo}<div class="grow"><div class="row"><b>Holt</b><small class="muted">${(0, exports.hhmm)(m.timestamp)}</small>${(0, exports.ib)("copy", "copy", "复制回答", String(i), "msg-copy")}</div>
+    <div class="flow body-text">${(0, exports.esc)(m.text)}</div>${taskCard}</div></div>`;
+    }).join("");
+    return `<div class="page chat"><div class="messages">${s.channel === "feishu" ? '<span class="row small muted">' + (0, art_js_1.icon)("plane", "sm") + "从飞书接续</span>" : ""}
+    ${messages}${ctx.db.tasks.filter(t => t.sessionId === s.sessionId && !seen.has(t.taskId)).map(t => card(t, ctx)).join("")}
+    <div id="stream" class="flow" aria-live="polite" hidden></div></div>
+    <div class="chatfoot">${composer(ctx)}<div class="chat-hint">${ctx.live ? "" : "本地演示 · "}回车发送，Shift + 回车换行</div></div></div>`;
+}
+
+}};
+  const cache = new Map();
+  function load(id) {
+    if (!cache.has(id)) {
+      const exports = {};
+      cache.set(id, exports);
+      modules[id](exports,load);
+    }
+    return cache.get(id);
+  }
+  load("./main.js");
+})();</script>
+</body>
+</html>
