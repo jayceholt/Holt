@@ -6,7 +6,9 @@
   },
   "references": [
     { "path": "../contracts" },
-    { "path": "../ingress-adapter" }
+    { "path": "../ingress-adapter" },
+    { "path": "../bootstrap" },
+    { "path": "../state-store" }
   ],
   "include": ["src/**/*.ts"]
 }

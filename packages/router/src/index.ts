@@ -1,4 +1,5 @@
 export * from "./types.js";
+export * from "./ports.js";
 export * from "./errors.js";
 export * from "./guard-registry.js";
 export * from "./handler-registry.js";

@@ -14,5 +14,9 @@
   "dependencies": {
     "@holt/contracts": "*",
     "@holt/ingress-adapter": "*"
+  },
+  "devDependencies": {
+    "@holt/bootstrap": "*",
+    "@holt/state-store": "*"
   }
 }
