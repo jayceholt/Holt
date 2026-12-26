@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { SqliteRouteTableStore } from "./route-table-store.js";
 import { SqliteTaskLedgerStore } from "./task-ledger-store.js";
 import { SqliteMailboxStore } from "./mailbox-store.js";
+import { SqliteIngressInboxStore } from "./ingress-inbox-store.js";
 import { verifySchema } from "./sqlite.js";
 
 export class HoltStateStore {
@@ -9,12 +10,14 @@ export class HoltStateStore {
   readonly routes: SqliteRouteTableStore;
   readonly tasks: SqliteTaskLedgerStore;
   readonly mailbox: SqliteMailboxStore;
+  readonly ingressInbox: SqliteIngressInboxStore;
 
   constructor(db: DatabaseSync) {
     this.db = db;
     this.routes = new SqliteRouteTableStore(db);
     this.tasks = new SqliteTaskLedgerStore(db);
     this.mailbox = new SqliteMailboxStore(db);
+    this.ingressInbox = new SqliteIngressInboxStore(db);
   }
 
   static open(dbFilePath: string): HoltStateStore {

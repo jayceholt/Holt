@@ -153,7 +153,7 @@ test("open rejects an uninitialized database", () => {
     const file = join(root, "empty.sqlite");
     new DatabaseSync(file).close();
     assert.throws(() => HoltStateStore.open(file), {
-      message: "Holt database missing required tables: route_entries, task_ledger, mailbox_events. Run initDataDir first.",
+      message: "Holt database missing required tables: route_entries, task_ledger, mailbox_events, ingress_inbox. Run initDataDir first.",
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
