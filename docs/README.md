@@ -1,0 +1,20 @@
+# Holt 工程文档总索引
+
+本目录采用「一模块一权威设计文档 + 两位零填充 PR 序号前缀」规范维护全仓演进记录与接口规格，融合 **Google Design Doc**、**Diátaxis 四象限**、**Stripe API Reference** 与 **ADR 决策日志**。
+
+## 模块权威设计文档（按 PR 演进顺序）
+
+| 文档 | 覆盖 PR 范围 | 所属模块 | 概要 |
+| :--- | :---: | :--- | :--- |
+| [10-24-pr10-pr24-router-ingress.md](./10-24-pr10-pr24-router-ingress.md) | PR `#10`–`#24` | `@holt/router` / `@holt/state-store` | Router 入口骨架、安全守卫与处理器注册表、确定性路由解析 `RouteResolver`、Prompt 主链路前半段及 `IngressInbox` 分车道持久化缓冲 |
+| [26-32-pr26-pr32-m1-task-card-inbox.md](./26-32-pr26-pr32-m1-task-card-inbox.md) | PR `#26`–`#32` | `@holt/contracts` / `@holt/bootstrap` / `@holt/state-store` / `@holt/router` | **M1 TaskCard & CardInbox**：任务卡与多 Attempt 领域契约、SQLite Schema v3 增量迁移、三层围栏、CardInbox CAS 与显式广播、同库单事务原子交接、Router/Dispatcher 全链路切换 |
+
+## 包内快速入口（Diátaxis Compass）
+
+- [`packages/router/README.md`](../packages/router/README.md) — `@holt/router` 30 秒快速上手与文档导航
+- [`packages/state-store/README.md`](../packages/state-store/README.md) — `@holt/state-store` 30 秒快速上手与文档导航
+
+## 全局架构蓝图（静态说明）
+
+- [`holt.html`](./holt.html) — Holt 全景架构说明
+- [`holt-mvp.html`](./holt-mvp.html) — Holt MVP 里程碑架构说明
