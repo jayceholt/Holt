@@ -1,5 +1,5 @@
 import { types } from "node:util";
-import { isValidSegmentId, type IngressInboxPriority } from "@holt/contracts";
+import { isExplicitBroadcastAnchor, isValidSegmentId, type IngressInboxPriority } from "@holt/contracts";
 import {
   isNonEmptyText, isPlainRecord, readOwnDataProperty, type UnifiedIngressMessage,
 } from "@holt/ingress-adapter";
@@ -125,7 +125,13 @@ export function deriveIngressRoutingMeta(message: UnifiedIngressMessage): Ingres
       const channel = segment(envelope, "channel");
       const conversation = segment(envelope, "conversationKey");
       sourceEventId = "prompt:" + channel + ":" + segment(envelope, "messageId");
-      const task = read(plain(read(envelope, "anchor")), "explicitTaskId");
+      const anchor = plain(read(envelope, "anchor"));
+      const task = read(anchor, "explicitTaskId");
+      const broadcast = read(anchor, "explicitBroadcast");
+      if (broadcast !== undefined) {
+        const command = read(anchor, "explicitCommand");
+        if (task !== undefined || command === "new" || command === "steer" || !isExplicitBroadcastAnchor(broadcast)) invalid();
+      }
       if (typeof task === "string" && isValidSegmentId(task)) {
         laneKey = "card:" + encodeLaneSegment(task, "explicitTaskId");
         priority = "fast";

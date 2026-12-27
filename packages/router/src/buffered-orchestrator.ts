@@ -1,3 +1,4 @@
+import type { IngressCardHandoffPort } from "@holt/contracts";
 import { types } from "node:util";
 import type { IngressInboxRecord, IngressInboxRecoveryResult, IngressInboxStore } from "@holt/contracts";
 import {
@@ -9,7 +10,7 @@ import { canonicalizeGuardName, runGuardPipeline } from "./guard-eval.js";
 import { IngressGuardRegistry } from "./guard-registry.js";
 import { RouterHandlerRegistry } from "./handler-registry.js";
 import {
-  IngressInboxDispatcher, type IngressDispatcherState, type IngressEnqueueReceipt,
+  IngressInboxDispatcher, type ProcessedResult, type IngressDispatcherState, type IngressEnqueueReceipt,
 } from "./ingress-inbox-dispatcher.js";
 import { deriveIngressRoutingMeta, snapshotIngressMessage } from "./ingress-lane.js";
 import {
@@ -22,6 +23,7 @@ import {
 import type { AnyRouterCategoryHandler, IngressGuard, IngressGuardFn } from "./types.js";
 
 export interface BufferedRouterOrchestratorOptions<TResult = unknown> {
+  readonly cardHandoff?: IngressCardHandoffPort;
   readonly store: IngressInboxStore;
   readonly guards?: IngressGuardRegistry | readonly (readonly [string, IngressGuard])[];
   readonly handlers?: RouterHandlerRegistry<TResult> | readonly AnyRouterCategoryHandler<TResult>[];
@@ -32,7 +34,7 @@ export interface BufferedRouterOrchestratorOptions<TResult = unknown> {
   readonly recoveryOlderThanMs?: number;
   readonly recoverOnStart?: boolean;
   readonly externalPollIntervalMs?: number;
-  readonly onProcessed?: (record: IngressInboxRecord, result: TResult) => void | Promise<void>;
+  readonly onProcessed?: (record: IngressInboxRecord, result: ProcessedResult<TResult>) => void | Promise<void>;
   readonly onError?: (record: IngressInboxRecord, sanitizedError: string, cause?: unknown) => void | Promise<void>;
 }
 
@@ -340,7 +342,7 @@ export class BufferedRouterOrchestrator<TResult = unknown> implements Downstream
     const optional: Omit<BufferedRouterOrchestratorOptions<TResult>, "store" | "guards" | "handlers"> =
       Object.create(null);
     for (const key of [
-      "now", "maxFastConcurrency", "maxNormalConcurrency", "maxAttempts", "recoveryOlderThanMs",
+      "cardHandoff", "now", "maxFastConcurrency", "maxNormalConcurrency", "maxAttempts", "recoveryOlderThanMs",
       "recoverOnStart", "externalPollIntervalMs", "onProcessed", "onError",
     ] as const) {
       const value = readConfig(options, key);

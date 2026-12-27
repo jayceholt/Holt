@@ -148,6 +148,7 @@ export function resolveFastPathRoute(
   defaultEngine: WorkerEngine = "pi",
 ): RouteDecision | null {
   const { anchor, channel, conversationKey } = envelope;
+  if (anchor.explicitBroadcast !== undefined) return null;
   if (!Number.isFinite(nowMs) || nowMs < 0) {
     throw new RangeError("nowMs must be a finite non-negative timestamp");
   }

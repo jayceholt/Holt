@@ -1,26 +1,27 @@
 import { types } from "node:util";
 import {
-  buildRouteKey, isValidSegmentId, resolveFastPathRoute, validateRouteEntry,
+  buildRouteKey, isExplicitBroadcastAnchor, isValidSegmentId, resolveFastPathRoute, validateRouteEntry,
   type InboundEnvelope, type NodeId, type RouteEntry, type RouteTableStore, type SessionId,
   type TaskId, type TaskLedgerStore, type TaskRecord, type WorkerEngine,
 } from "@holt/contracts";
 import { isNonEmptyText, isPlainRecord, readOwnDataProperty } from "@holt/ingress-adapter";
 import { RouterDispatchError } from "./errors.js";
 import type {
-  ActiveTask, ExplicitTaskUnavailable, NeedsLlmOutcome, PromptRouteOutcome, PromptRouteResolver,
+  RouterCardCatalogPort, ActiveTask, ExplicitTaskUnavailable, NeedsLlmOutcome, PromptRouteOutcome, PromptRouteResolver,
   RouteDiagnosticEvent, RouteDiagnosticHandler, RouterClock, SessionBinding,
 } from "./ports.js";
 
 export interface RouteResolverOptions {
   readonly routeTable: RouteTableStore;
   readonly taskLedger: TaskLedgerStore;
+  readonly cardCatalog?: RouterCardCatalogPort;
   readonly now?: RouterClock;
   readonly defaultNodeId?: NodeId;
   readonly defaultEngine?: WorkerEngine;
   readonly onDiagnostic?: RouteDiagnosticHandler;
 }
 
-const OPTION_KEYS = new Set<PropertyKey>(["routeTable", "taskLedger", "now", "defaultNodeId", "defaultEngine", "onDiagnostic"]);
+const OPTION_KEYS = new Set<PropertyKey>(["cardCatalog", "routeTable", "taskLedger", "now", "defaultNodeId", "defaultEngine", "onDiagnostic"]);
 const BINDING_KEYS = new Set<PropertyKey>(["routeKey", "channel", "bindingType", "sessionId", "nodeId", "engine", "stickyUntil"]);
 const STATUSES = ["queued", "running", "waiting_approval"] as const;
 const SNAPSHOT_KEYS = ["routeKey", "bindingType", "sessionId", "targetKind", "activeTaskId", "updatedAt", "stickyUntil", "channel", "nodeId", "engine"] as const;
@@ -34,7 +35,9 @@ function nullOptions(options: { cause?: unknown }) {
 function invalid(message: string): never {
   throw new RouterDispatchError("INVALID_CONFIG", message, nullOptions({}));
 }
-function isActiveTask(task: TaskRecord): task is ActiveTask {
+function isActiveTask(task: TaskRecord): task is ActiveTask;
+function isActiveTask(task: Pick<TaskRecord, "status">): boolean;
+function isActiveTask(task: Pick<TaskRecord, "status">) {
   return task.status === "queued" || task.status === "running" || task.status === "waiting_approval";
 }
 function isRouteEntryLive(entry: RouteEntry, at: number) {
@@ -72,6 +75,7 @@ function hasDataMethod(target: unknown, method: string, optional = false): boole
 export class RouteResolver implements PromptRouteResolver {
   private readonly routeTable: RouteTableStore;
   private readonly taskLedger: TaskLedgerStore;
+  private readonly cardCatalog: RouterCardCatalogPort | undefined;
   private readonly now: RouterClock;
   private readonly defaultNodeId: NodeId;
   private readonly defaultEngine: WorkerEngine;
@@ -86,6 +90,9 @@ export class RouteResolver implements PromptRouteResolver {
       const defaultNodeId = (o.defaultNodeId === undefined ? "local" : o.defaultNodeId) as NodeId;
       const defaultEngine = (o.defaultEngine === undefined ? "pi" : o.defaultEngine) as WorkerEngine;
       const onDiagnostic = o.onDiagnostic as RouteDiagnosticHandler | undefined;
+      this.cardCatalog = o.cardCatalog as RouterCardCatalogPort | undefined;
+      if (this.cardCatalog !== undefined && (!hasDataMethod(this.cardCatalog, "get") ||
+          !hasDataMethod(this.cardCatalog, "listActiveBySession"))) invalid("Invalid card catalog");
       if (!routeTable || (["getByKey", "upsert", "deleteByKey", "listBySession", "pruneExpired"] as const)
           .some(m => !hasDataMethod(routeTable, m)) ||
           !hasDataMethod(routeTable, "findByActiveTaskId", true) ||
@@ -131,9 +138,39 @@ export class RouteResolver implements PromptRouteResolver {
   resolvePrompt(envelope: InboundEnvelope): PromptRouteOutcome {
     const at = this.captureNow();
     const { explicitCommand, explicitTaskId: id } = envelope.anchor;
-    if (explicitCommand === "new") return { kind: "needs_llm", mode: "new_session", reason: "explicit_new", activeTasks: EMPTY_TASKS };
     const unavailable = (taskId: TaskId, reason: ExplicitTaskUnavailable["reason"]): ExplicitTaskUnavailable =>
       ({ kind: "explicit_task_unavailable", taskId, reason });
+    const { explicitBroadcast, clientSessionId } = envelope.anchor;
+    const catalog = this.cardCatalog;
+    const cards = (session?: SessionId) => catalog
+      ? { activeCards: session === undefined ? [] : catalog.listActiveBySession(session) } : {};
+    const checkCard = (task: TaskRecord) => {
+      if (!catalog) return;
+      const card = catalog.get(task.taskId);
+      if (!card) return unavailable(task.taskId, "unmanaged");
+      if (card.cardId !== task.taskId || card.sessionId !== task.sessionId)
+        return unavailable(task.taskId, "binding_mismatch");
+      if (!isActiveTask(card)) return unavailable(task.taskId, "terminal");
+    };
+    if (explicitBroadcast !== undefined) {
+      if (!isExplicitBroadcastAnchor(explicitBroadcast)) return unavailable(id ?? "invalid", "binding_mismatch");
+      const taskIds: typeof explicitBroadcast.taskIds = [...explicitBroadcast.taskIds];
+      if (id !== undefined || explicitCommand === "new" || explicitCommand === "steer")
+        return unavailable(id ?? taskIds[0], "binding_mismatch");
+      let sessionId = clientSessionId;
+      for (const taskId of taskIds) {
+        const target = this.taskLedger.get(taskId);
+        if (!target) return unavailable(taskId, "not_found");
+        if (!isActiveTask(target)) return unavailable(taskId, "terminal");
+        sessionId ??= target.sessionId;
+        if (target.taskId !== taskId || target.sessionId !== sessionId) return unavailable(taskId, "binding_mismatch");
+        const error = checkCard(target);
+        if (error) return error;
+      }
+      if (!sessionId) return unavailable(taskIds[0], "binding_mismatch");
+      return { kind: "explicit_broadcast", sessionId, cardIds: taskIds };
+    }
+    if (explicitCommand === "new") return { kind: "needs_llm", mode: "new_session", reason: "explicit_new", activeTasks: EMPTY_TASKS, ...cards() };
     if (id !== undefined && !isValidSegmentId(id)) return unavailable(id, "not_found");
     const decision = resolveFastPathRoute(envelope, this.routeTable, at, this.defaultNodeId, this.defaultEngine);
     if (!decision && id === undefined) {
@@ -143,10 +180,13 @@ export class RouteResolver implements PromptRouteResolver {
         if (dm?.routeKey === key && validateRouteEntry(dm).ok && dm.bindingType === "sticky_dm" &&
             dm.stickyUntil !== undefined && at > dm.stickyUntil) {
           const activeTasks = this.listActiveTasks(dm.sessionId);
-          if (activeTasks.length) return { kind: "needs_llm", mode: "unmatched", reason: "expired_sticky_dm", activeTasks };
+          if (activeTasks.length) return { kind: "needs_llm", mode: "unmatched", reason: "expired_sticky_dm",
+            authorizedSessionId: dm.sessionId, activeTasks: catalog ? EMPTY_TASKS : activeTasks,
+            ...(catalog ? { activeCards: catalog.listActiveBySession(dm.sessionId)
+              .filter(c => c.sessionId === dm.sessionId) } : {}) };
         }
       }
-      return { kind: "needs_llm", mode: "unmatched", reason: "no_match", activeTasks: EMPTY_TASKS };
+      return { kind: "needs_llm", mode: "unmatched", reason: "no_match", activeTasks: EMPTY_TASKS, ...cards() };
     }
 
     const key = decision?.matchedRouteKey;
@@ -155,23 +195,34 @@ export class RouteResolver implements PromptRouteResolver {
     let entry = key ? this.routeTable.getByKey(key) : undefined;
     if (id !== undefined) {
       if (!task) return unavailable(id, "not_found");
+      if (catalog) {
+        if (!isActiveTask(task)) return unavailable(id, "terminal");
+        if (task.taskId !== id || (clientSessionId !== undefined && task.sessionId !== clientSessionId))
+          return unavailable(id, "binding_mismatch");
+        const error = checkCard(task);
+        if (error) return error;
+      }
       if (!key) {
         const matches = (row: RouteEntry) => row.targetKind === "worker_task" && row.activeTaskId === id && isRouteEntryLive(row, at);
         const direct = this.routeTable.findByActiveTaskId?.(id, at);
         entry = direct && matches(direct) ? direct : this.routeTable.listBySession(task.sessionId).find(matches);
+        if (!entry && catalog) return { kind: "steer_worker", decision: {
+          mode: "fast_table", action: "steer_worker", sessionId: task.sessionId, activeTaskId: id,
+          targetNodeId: task.nodeId, engine: task.engine, reason: "Explicit managed task",
+        } };
         if (!entry && !isActiveTask(task)) return unavailable(id, "terminal");
       }
     }
     const mismatch = (fields: Field[] = ["binding"]): PromptRouteOutcome => {
       this.emitDiagnostic({ type: "route_ledger_mismatch", at, routeKey: key ?? entry?.routeKey ?? null, taskId: taskId ?? null, fields });
       return id !== undefined ? unavailable(id, "binding_mismatch")
-        : { kind: "needs_llm", mode: "unmatched", reason: "binding_mismatch", activeTasks: EMPTY_TASKS };
+        : { kind: "needs_llm", mode: "unmatched", reason: "binding_mismatch", activeTasks: EMPTY_TASKS, ...cards() };
     };
     if (!entry) return mismatch();
     const row = { ...entry };
     const { sessionId, routeKey, nodeId, engine } = row;
-    const resume = (reason: ResumeReason, activeTasks = this.listActiveTasks(sessionId)): NeedsLlmOutcome =>
-      ({ kind: "needs_llm", mode: "resume_session", sessionId, matchedRouteKey: routeKey, reason, activeTasks,
+    const resume = (reason: ResumeReason, activeTasks = catalog ? EMPTY_TASKS : this.listActiveTasks(sessionId)): NeedsLlmOutcome =>
+      ({ kind: "needs_llm", mode: "resume_session", sessionId, matchedRouteKey: routeKey, reason, activeTasks: catalog ? EMPTY_TASKS : activeTasks, ...cards(sessionId),
         ...(id !== undefined ? { explicitTaskId: id } : {}) });
     const valid = isRouteEntryLive(entry, at) && (!key || (routeKey === key && sessionId === decision?.sessionId));
     if (id === undefined && decision?.action === "resume_session") return valid ? resume("session_match") : mismatch();
@@ -195,7 +246,8 @@ export class RouteResolver implements PromptRouteResolver {
       this.emitDiagnostic({ type: "stale_route_repaired", at, routeKey, sessionId, taskId, cause: task ? "terminal" : "not_found" });
       return resume("stale_route_repaired");
     }
-    if (task.status !== "running") return resume("task_not_running");
+    if (catalog && id === undefined && checkCard(task)) return resume("task_not_running");
+    if (!catalog && task.status !== "running") return resume("task_not_running");
     if (id === undefined && row.bindingType === "sticky_dm") {
       const active = this.listActiveTasks(sessionId);
       if (!active.some(t => t.taskId === taskId)) return mismatch();

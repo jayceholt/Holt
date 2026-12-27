@@ -1,5 +1,6 @@
+import { types } from "node:util";
 import { isSafePathSegment, isValidSegmentId, parseArtifactUri } from "./primitives.js";
-import type { InboundEnvelope } from "./channel.js";
+import type { ExplicitBroadcastAnchor, InboundEnvelope } from "./channel.js";
 import type { CreateSessionRequest, SubmitApprovalRequest } from "./control-plane.js";
 import type { RouteAnchorKind, RouteEntry } from "./routing.js";
 import type { TaskDispatch, WorkerReceipt } from "./ledger.js";
@@ -524,6 +525,10 @@ export function validateInboundEnvelope(input: unknown): ValidationResult<Inboun
     optionalNonEmptyString(anchor, "clientSessionId", errors, "anchor");
     optionalNonEmptyString(anchor, "feishuThreadId", errors, "anchor");
     optionalNonEmptyString(anchor, "replyToMessageId", errors, "anchor");
+    if (anchor.explicitBroadcast !== undefined && (!isExplicitBroadcastAnchor(anchor.explicitBroadcast) ||
+        anchor.explicitTaskId !== undefined || anchor.explicitCommand === "new" || anchor.explicitCommand === "steer")) {
+      errors.push("Invalid or conflicting anchor.explicitBroadcast");
+    }
     if (anchor.explicitTaskId !== undefined) {
       requireSegmentId(anchor, "explicitTaskId", errors, "anchor");
     }
@@ -786,4 +791,18 @@ export function validateEvalTrace(input: unknown): ValidationResult<EvalTrace> {
   if (!isNonNegativeNumber(input.costUsd)) errors.push("costUsd must be finite and non-negative");
   requireTimestamp(input, "recordedAt", errors);
   return toResult<EvalTrace>(input, errors);
+}
+
+export function isExplicitBroadcastAnchor(value: unknown): value is ExplicitBroadcastAnchor {
+  if (types.isProxy(value) || !isPlainObject(value)) return false;
+  const ids = Object.getOwnPropertyDescriptor(value, "taskIds")?.value;
+  if (types.isProxy(ids) || !Array.isArray(ids) || ids.length < 2 ||
+      Object.getPrototypeOf(ids) !== Array.prototype || Object.hasOwn(ids, Symbol.iterator)) return false;
+  const seen = new Set<string>();
+  for (let i = 0; i < ids.length; i++) {
+    const id = Object.getOwnPropertyDescriptor(ids, i)?.value;
+    if (typeof id !== "string" || !isValidSegmentId(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
 }

@@ -151,7 +151,7 @@ test("sticky deadline is inclusive and recovery never renews it", t => {
   for (clock.at of [99, 100]) assert.equal(resolver.resolvePrompt(prompt()).kind, "steer_worker");
   clock.at++;
   assert.deepEqual(resolver.resolvePrompt(prompt()), { kind: "needs_llm", mode: "unmatched",
-    reason: "expired_sticky_dm", activeTasks: [task] });
+    reason: "expired_sticky_dm", authorizedSessionId: dm.sessionId, activeTasks: [task] });
   assert.throws(() => resolver.bindWorkerTask(dm.routeKey, "t"), invalid);
   assert.throws(() => resolver.bindSession({ ...dm, sessionId: "new", stickyUntil: 200 }), invalid);
   assert.throws(() => resolver.bindSession({ ...base, routeKey: dm.routeKey, sessionId: "new", bindingType: "permanent_session" }), invalid);
@@ -240,7 +240,7 @@ test("all ledger discrepancies precede terminal repair and explicit terminal rej
     const resolver = new RouteResolver({ ...options, taskLedger: corruptLedger({ ...task, ...patch }) });
     for (const anchor of [{}, explicit]) {
       const result = resolver.resolvePrompt(prompt(anchor));
-      assert.ok(result.kind !== "steer_worker");
+      assert.ok(result.kind === "needs_llm" || result.kind === "explicit_task_unavailable");
       assert.equal(result.reason, "binding_mismatch");
       assert.deepEqual(events.at(-1), { type: "route_ledger_mismatch", at: 50, routeKey: dm.routeKey,
         taskId: "t", fields: Object.keys(patch) });
@@ -346,5 +346,38 @@ test("rejects malformed configuration, hostile getters, proxies and invalid cloc
   for (const at of [-1, NaN, Infinity, "10"]) {
     const resolver = new RouteResolver({ ...options, now: () => at as number });
     assert.throws(() => resolver.resolvePrompt(prompt({ explicitCommand: "new" })), RangeError);
+  }
+});
+
+test("catalog excludes unmanaged active targets from direct and broadcast routes", t => {
+  const { options, routes, add } = setup(t);
+  routes.upsert(worker);
+  add("running");
+  const resolver = new RouteResolver({ ...options, cardCatalog: { get: () => undefined, listActiveBySession: () => [] } });
+  for (const anchor of [explicit, { explicitBroadcast: { taskIds: ["t", "b"] } } as const]) {
+    assert.deepEqual(resolver.resolvePrompt(prompt(anchor)),
+      { kind: "explicit_task_unavailable", taskId: "t", reason: "unmanaged" });
+  }
+  const result = resolver.resolvePrompt(prompt());
+  assert.equal(result.kind, "needs_llm");
+  assert.deepEqual(result.activeCards, []);
+});
+
+test("broadcast requires active targets in one session and rejects conflicting anchors", t => {
+  const { resolver, add } = setup(t);
+  add("running");
+  add("queued", "other", "another");
+  add("done", "finished");
+  const explicitBroadcast = { taskIds: ["t", "other"] } as const;
+  for (const anchor of [{ explicitBroadcast }, { explicitBroadcast, explicitCommand: "new" },
+    { explicitBroadcast, clientSessionId: "wrong" }, { explicitBroadcast, ...explicit },
+    { explicitBroadcast: { taskIds: ["t", "t"] } }] as const) {
+    const result = resolver.resolvePrompt(prompt(anchor));
+    assert.equal(result.kind, "explicit_task_unavailable");
+    assert.equal(result.reason, "binding_mismatch");
+  }
+  for (const [id, reason] of [["finished", "terminal"], ["missing", "not_found"]] as const) {
+    assert.deepEqual(resolver.resolvePrompt(prompt({ explicitBroadcast: { taskIds: ["t", id] } })),
+      { kind: "explicit_task_unavailable", taskId: id, reason });
   }
 });

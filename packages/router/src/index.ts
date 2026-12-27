@@ -9,3 +9,4 @@ export * from "./prompt-handler.js";
 export * from "./ingress-lane.js";
 export * from "./ingress-inbox-dispatcher.js";
 export * from "./buffered-orchestrator.js";
+export * from "./card-delivery-plan.js";

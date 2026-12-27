@@ -50,6 +50,7 @@ function checkBoundaries(
 
 function checkRoute(route: PromptRouteOutcome) {
   switch (route.kind) {
+    case "explicit_broadcast": return route.cardIds;
     case "steer_worker": return route.decision.activeTaskId;
     case "explicit_task_unavailable": return route.taskId;
     case "needs_llm":
@@ -84,6 +85,8 @@ function checkChain(result: PromptChainResult) {
     handle: async (_message: UnifiedPromptMessage) => result,
   };
   switch (result.kind) {
+    case "card_delivery_plan": return result.plan;
+    case "card_posted": return result.deliveries;
     case "quick_chat": return result.reply;
     case "dispatch_task": return result.goal;
     case "steered_worker": return result.receipt.accepted satisfies true;

@@ -1,4 +1,5 @@
 import type {
+  CardDeliveryPlan, CardId, TaskCard, TaskCardDigest,
   AssembledContext,
   InboundEnvelope,
   NodeId,
@@ -42,6 +43,7 @@ export type RouteDiagnosticHandler = (event: RouteDiagnosticEvent) => void | Pro
 export type NeedsLlmOutcome = {
   readonly kind: "needs_llm";
   readonly activeTasks: readonly ActiveTask[];
+  readonly activeCards?: readonly TaskCardDigest[];
   readonly explicitTaskId?: TaskId;
 } & (
   | {
@@ -50,6 +52,7 @@ export type NeedsLlmOutcome = {
     }
   | {
       readonly mode: "unmatched";
+      readonly authorizedSessionId?: SessionId;
       readonly reason: "no_match" | "expired_sticky_dm" | "binding_mismatch";
     }
   | {
@@ -67,7 +70,7 @@ export type NeedsLlmOutcome = {
 export type ExplicitTaskUnavailable = {
   readonly kind: "explicit_task_unavailable";
   readonly taskId: TaskId;
-  readonly reason: "not_found" | "terminal" | "binding_mismatch";
+  readonly reason: "not_found" | "terminal" | "binding_mismatch" | "unmanaged";
 };
 
 export type SteerWorkerOutcome = {
@@ -78,12 +81,12 @@ export type SteerWorkerOutcome = {
       readonly action: "steer_worker";
       readonly sessionId: SessionId;
       readonly activeTaskId: TaskId;
-      readonly matchedRouteKey: RouteEntry["routeKey"];
+      readonly matchedRouteKey?: RouteEntry["routeKey"];
     }
   >;
 };
 
-export type PromptRouteOutcome = SteerWorkerOutcome | NeedsLlmOutcome | ExplicitTaskUnavailable;
+export type PromptRouteOutcome = ExplicitBroadcastOutcome | SteerWorkerOutcome | NeedsLlmOutcome | ExplicitTaskUnavailable;
 
 export interface PromptRouteResolver {
   resolvePrompt(envelope: InboundEnvelope): PromptRouteOutcome;
@@ -125,6 +128,7 @@ export type RouterIntentDecision =
     };
 
 export interface RouterIntentLlmInput {
+  readonly activeCards?: readonly TaskCardDigest[];
   readonly envelope: Readonly<InboundEnvelope>;
   readonly route: NeedsLlmOutcome;
   readonly context: AssembledContext;
@@ -135,6 +139,8 @@ export interface RouterIntentLlmPort {
 }
 
 export type PromptChainResult =
+  | CardDeliveryPlanOutcome
+  | CardPostedOutcome
   | {
       readonly kind: "quick_chat";
       readonly sessionId: SessionId;
@@ -188,3 +194,28 @@ export type SessionBinding = Readonly<
       readonly stickyUntil: TimestampMs;
     }
 );
+
+export interface CardDeliveryPlanOutcome {
+  readonly kind: "card_delivery_plan";
+  readonly plan: CardDeliveryPlan;
+  readonly routeMode?: "fast_table" | "llm_slow";
+  readonly sessionId?: SessionId;
+  readonly contextPrefixHash?: string;
+}
+
+export interface CardPostedOutcome {
+  readonly kind: "card_posted";
+  readonly ingressSeq: number;
+  readonly deliveries: readonly { readonly cardId: CardId; readonly cardSeq: number }[];
+}
+
+export interface RouterCardCatalogPort {
+  listActiveBySession(sessionId: SessionId): readonly TaskCardDigest[];
+  get(cardId: CardId): TaskCard | undefined;
+}
+
+export type ExplicitBroadcastOutcome = {
+  readonly kind: "explicit_broadcast";
+  readonly sessionId: SessionId;
+  readonly cardIds: readonly [CardId, CardId, ...CardId[]];
+};
