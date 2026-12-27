@@ -1,3 +1,4 @@
+import { SqliteTaskCardStore } from "./task-card-store.js";
 import { DatabaseSync } from "node:sqlite";
 import { SqliteRouteTableStore } from "./route-table-store.js";
 import { SqliteTaskLedgerStore } from "./task-ledger-store.js";
@@ -9,6 +10,7 @@ export class HoltStateStore {
   readonly db: DatabaseSync;
   readonly routes: SqliteRouteTableStore;
   readonly tasks: SqliteTaskLedgerStore;
+  readonly cards: SqliteTaskCardStore;
   readonly mailbox: SqliteMailboxStore;
   readonly ingressInbox: SqliteIngressInboxStore;
 
@@ -16,6 +18,7 @@ export class HoltStateStore {
     this.db = db;
     this.routes = new SqliteRouteTableStore(db);
     this.tasks = new SqliteTaskLedgerStore(db);
+    this.cards = new SqliteTaskCardStore(db);
     this.mailbox = new SqliteMailboxStore(db);
     this.ingressInbox = new SqliteIngressInboxStore(db);
   }
