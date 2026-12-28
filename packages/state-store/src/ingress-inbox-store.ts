@@ -1,3 +1,4 @@
+import { registerDbOwner } from "./transaction.js";
 import type { DatabaseSync } from "node:sqlite";
 import {
   validateIngressInboxEnqueueInput,
@@ -71,7 +72,9 @@ function toRecord(row: Record<string, unknown>): IngressInboxRecord {
 }
 
 export class SqliteIngressInboxStore implements IngressInboxStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    registerDbOwner(this, db);
+  }
 
   enqueue(input: IngressInboxEnqueueInput): IngressInboxEnqueueResult {
     const result = validateIngressInboxEnqueueInput(input);
