@@ -17,3 +17,4 @@ export * from "./card-prompt-handler.js";
 export * from "./command-category-handler.js";
 export * from "./scheduled-wake-handler.js";
 export * from "./ingress-consumer.js";
+export { CardSteerAdapter } from "./card-steer-adapter.js";
