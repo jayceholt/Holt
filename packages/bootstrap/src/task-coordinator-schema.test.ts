@@ -32,7 +32,8 @@ function legacy(db: DatabaseSync) {
   db.exec(`INSERT INTO ingress_inbox(source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
       VALUES ('event','lane','fast','command','{}',1,1);
     INSERT INTO card_route_anchors VALUES ('scope','thread','thread1','a','token',1);
-    INSERT INTO task_ledger VALUES
+    INSERT INTO task_ledger(task_id,session_id,node_id,engine,status,goal,constraints_json,
+      workspace_ref,memory_hints_json,summary,artifact_refs_json,created_at,updated_at) VALUES
       ('a','s','local','pi','queued','goal','[]','work','[]',NULL,'[]',1,1),
       ('b','s','local','pi','queued','goal','[]','work','[]',NULL,'[]',1,1);
     INSERT INTO task_cards SELECT task_id,1,'code','short','scope','[]','["ok"]',
