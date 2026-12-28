@@ -1,4 +1,5 @@
-import type { CardSpec, TaskDispatch, CoordinatorPolicy, CoordinatorAttempt, CoordinatorCommand, CoordinatorResult, CoordinatorTaskCard, FencedAttemptReceipt, AttemptId, HookVerdictAction, RunFence, TaskId, TimestampMs } from "@holt/contracts";
+import type { ApprovalGateDecision, ApprovalGateRequest, TaskApprovalBinding, AttemptStatus, MailboxEvent,
+  CardSpec, TaskDispatch, CoordinatorPolicy, CoordinatorAttempt, CoordinatorCommand, CoordinatorResult, CoordinatorTaskCard, FencedAttemptReceipt, AttemptId, HookVerdictAction, RunFence, TaskId, TimestampMs } from "@holt/contracts";
 
 export interface CardInboxTx {
   appendOnce(input: {
@@ -43,6 +44,15 @@ export interface CoordinatorCommandStorePort {
   }): CoordinatorResult;
   cancelCard(command: Command<"cancel">, opts: InboxOptions & { agingMs?: number }): CoordinatorResult;
   readonly attempts: {
+    getApprovalBinding(approvalId: string): TaskApprovalBinding | undefined;
+    listApprovalBindings(attemptId: AttemptId): readonly TaskApprovalBinding[];
+    requestApproval(input: RequestApprovalInput): RequestApprovalResult;
+    resolveApproval(decision: ApprovalGateDecision, opts: RecoveryOptions & {
+      now: Time; editGuard?: ApprovalEditGuardPort; reapprovalId?: string;
+    }): ResolveApprovalResult;
+    beginExecutingApproval(approvalId: string, fence: RunFence, now: Time): BeginExecutingApprovalResult;
+    closeApproval(approvalId: string, attemptId: AttemptId): boolean;
+    applyAttemptReceipt(input: FencedAttemptReceipt, now: Time, cardInbox: CardInboxTx): AttemptReceiptResult;
     listAttemptArtifacts(taskId: TaskId): readonly (Pick<CoordinatorAttempt,
       "attemptId" | "attemptNo" | "status" | "artifactRefs"> & {
         readonly superseded: boolean; readonly isCurrent: boolean;
@@ -75,9 +85,73 @@ export type ConfirmStartedResult =
 
 export interface SchedulerStorePort {
   readonly scheduling: {
+    heartbeatAttempt(fence: RunFence, now: Time, leaseMs?: number): HeartbeatResult;
+    sweepExpiredLeasesAndHot(now: Time): readonly SweptAttempt[];
+    markDrainingForSessionLost(fence: RunFence, now: Time): boolean;
+    confirmStopped(fence: RunFence, now: Time, opts?: RecoveryOptions & {
+      recoveryStatus?: "queued" | "failed";
+    }): ConfirmStoppedResult;
+    verifyAndRepairOnStartup(now: Time, opts?: RecoveryOptions): StartupRepairResult;
     reserveNextSlot(now: TimestampMs | CoordinatorClock, policy?: Partial<CoordinatorPolicy>): ReservedAttemptSlot | undefined;
     confirmStarted(fence: RunFence, now: TimestampMs | CoordinatorClock, leaseMs?: number): ConfirmStartedResult;
     recomputeQueuePositions(now: TimestampMs | CoordinatorClock, queueAgingMs?: number):
       readonly { taskId: TaskId; attemptId: AttemptId; queuePosition: number }[];
   };
+}
+
+export interface MailboxPort {
+  listPending(direction?: "inbound" | "outbound", limit?: number): MailboxEvent[];
+  ack(eventId: string): boolean;
+}
+
+export type LifecycleStorePort = CoordinatorCommandStorePort & SchedulerStorePort;
+type Time = TimestampMs | CoordinatorClock;
+
+export type RequestApprovalResult =
+  | { readonly kind: "waiting_approval"; readonly taskId: TaskId; readonly attemptId: AttemptId;
+      readonly approvalId: string; readonly revision: number; readonly hotUntil: TimestampMs }
+  | { readonly kind: "rejected"; readonly reason: "stale_fence" };
+
+export type ResolveApprovalResult = CoordinatorResult & {
+  readonly mode: "hot" | "cold" | "rejected" | "reapproval_required" | "deduplicated";
+  readonly reapprovalId?: string;
+};
+
+export type BeginExecutingApprovalResult =
+  | { readonly ok: true; readonly actionRef: string; readonly decision: ApprovalGateDecision;
+      readonly effectiveArgs?: Readonly<Record<string, unknown>> }
+  | { readonly ok: false; readonly reason: "not_ready_or_stale" };
+
+export type AttemptReceiptResult =
+  | { readonly kind: "settled"; readonly taskId: TaskId; readonly attemptId: AttemptId;
+      readonly status: "done" | "failed"; readonly revision: number }
+  | { readonly kind: "continue_card_inbox" }
+  | { readonly kind: "rejected"; readonly reason: string };
+
+export interface RequestApprovalInput {
+  fence: RunFence;
+  turnNo: number;
+  request: ApprovalGateRequest;
+  actionRef: string;
+  expiresAt?: TimestampMs | null;
+  now: TimestampMs | (() => TimestampMs);
+  approvalHotMs?: number;
+}
+
+export type HeartbeatResult = { ok: true; leaseUntil: TimestampMs } | { ok: false; reason: "stale_or_expired" };
+export type SweptAttempt = RunFence & { readonly status: AttemptStatus };
+export type ConfirmStoppedResult =
+  | { readonly ok: true; readonly taskId: TaskId; readonly attemptId: AttemptId;
+      readonly status: AttemptStatus; readonly requeued: boolean }
+  | { readonly ok: false; readonly reason: "stale_or_not_draining" };
+export interface StartupRepairResult {
+  readonly starting: readonly RunFence[];
+  readonly held: readonly RunFence[];
+  readonly draining: readonly RunFence[];
+  readonly repairedQueueCount: number;
+  readonly revokedClaimAttempts: number;
+}
+export interface RecoveryOptions {
+  cardInbox?: CardInboxTx;
+  queueAgingMs?: number;
 }

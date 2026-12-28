@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 import {
   DEFAULT_COORDINATOR_POLICY, validateCoordinatorCommand, type ApprovalGateDecision, type AttemptId,
   type CoordinatorCommand, type CoordinatorPolicy, type CoordinatorResult, type FencedAttemptReceipt,
-  type TaskCoordinatorPort, type TaskId,
+  type RunFence, type TaskCoordinatorPort, type TaskId,
 } from "@holt/contracts";
-import type { CardInboxTx, CoordinatorClock, CoordinatorCommandStorePort } from "./ports.js";
+import type { ResolveApprovalResult, ApprovalEditGuardPort, RequestApprovalInput, CardInboxTx, CoordinatorClock, CoordinatorCommandStorePort } from "./ports.js";
 
 export function newAttemptId(): AttemptId {
   return randomBytes(16).toString("hex");
@@ -16,6 +16,7 @@ export class TaskCoordinator implements TaskCoordinatorPort {
   private readonly queueAgingMs: number;
 
   constructor(private readonly options: {
+    editGuard?: ApprovalEditGuardPort;
     store: CoordinatorCommandStorePort;
     cardInbox: CardInboxTx;
     now?: CoordinatorClock;
@@ -50,8 +51,30 @@ export class TaskCoordinator implements TaskCoordinatorPort {
     }
   }
 
-  async resolveApproval(_decision: ApprovalGateDecision): Promise<CoordinatorResult> {
-    throw new Error("Approval resolution is wired in M3-S6 lifecycle");
+  async resolveApproval(decision: ApprovalGateDecision): Promise<ResolveApprovalResult> {
+    return this.options.store.attempts.resolveApproval(decision, { now: this.now, editGuard: this.options.editGuard,
+      queueAgingMs: this.queueAgingMs, cardInbox: this.options.cardInbox });
+  }
+
+  requestApproval(input: Omit<RequestApprovalInput, "now">) {
+    return this.options.store.attempts.requestApproval({ ...input, now: this.now,
+      approvalHotMs: input.approvalHotMs ?? this.options.policy?.approvalHotMs });
+  }
+
+  applyAttemptReceipt(receipt: FencedAttemptReceipt) {
+    return this.options.store.attempts.applyAttemptReceipt(receipt, this.now, this.options.cardInbox);
+  }
+
+  beginExecutingApproval(approvalId: string, fence: RunFence) {
+    return this.options.store.attempts.beginExecutingApproval(approvalId, fence, this.now);
+  }
+
+  closeApproval(approvalId: string, attemptId: AttemptId) {
+    return this.options.store.attempts.closeApproval(approvalId, attemptId);
+  }
+
+  getApprovalBinding(approvalId: string) {
+    return this.options.store.attempts.getApprovalBinding(approvalId);
   }
 
   getCard(taskId: TaskId) {

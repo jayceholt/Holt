@@ -1,3 +1,5 @@
+import type { AttemptId, AttemptStatus, TaskId } from "@holt/contracts";
+import { checkInboxOwner, SqliteCoordinatorCardInboxTx, type CoordinatorCardInboxTx } from "./attempt-store.js";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_COORDINATOR_POLICY, isValidSegmentId, validateRunFence,
@@ -24,6 +26,24 @@ export type ConfirmStartedResult =
   | { readonly ok: false; readonly reason: "stale_or_expired" };
 
 type Time = TimestampMs | (() => TimestampMs);
+export type HeartbeatResult = { ok: true; leaseUntil: TimestampMs } | { ok: false; reason: "stale_or_expired" };
+export type SweptAttempt = RunFence & { readonly status: AttemptStatus };
+export type ConfirmStoppedResult =
+  | { readonly ok: true; readonly taskId: TaskId; readonly attemptId: AttemptId;
+      readonly status: AttemptStatus; readonly requeued: boolean }
+  | { readonly ok: false; readonly reason: "stale_or_not_draining" };
+export interface StartupRepairResult {
+  readonly starting: readonly RunFence[];
+  readonly held: readonly RunFence[];
+  readonly draining: readonly RunFence[];
+  readonly repairedQueueCount: number;
+  readonly revokedClaimAttempts: number;
+}
+export interface RecoveryOptions {
+  cardInbox?: CoordinatorCardInboxTx;
+  queueAgingMs?: number;
+}
+
 
 function integer(value: number, min = 0): number {
   if (!Number.isSafeInteger(value) || value < min) throw new RangeError("Invalid scheduling integer");
@@ -191,10 +211,10 @@ export class SqliteSchedulingStore {
           AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id = ? AND current_attempt_id = ?)
         RETURNING turn_no`).get(leaseUntil, nowMs, taskId, attemptId, nodeId, runEpoch, nowMs, taskId, attemptId);
       if (!row) {
-        // Distinguish an already-confirmed, current, unexpired matching fence (idempotent) from a stale/expired fence.
+        // Distinguish an already-confirmed, current, unexpired matching fence (including hot approval waits) from stale/expired.
         const held = this.db.prepare(`SELECT turn_no, lease_until FROM task_attempt_schedules
           WHERE task_id = ? AND attempt_id = ? AND node_id = ? AND run_epoch = ?
-            AND status = 'running' AND slot_phase = 'held' AND lease_until > ?
+            AND status IN ('running', 'waiting_approval') AND slot_phase = 'held' AND lease_until > ?
             AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id = ? AND current_attempt_id = ?)`)
           .get(taskId, attemptId, nodeId, runEpoch, nowMs, taskId, attemptId);
         if (held) {
@@ -207,4 +227,155 @@ export class SqliteSchedulingStore {
       return { ok: true, turnNo: Number(row.turn_no), leaseUntil };
     });
   }
+
+  heartbeatAttempt(fence: RunFence, now: Time, leaseMs = DEFAULT_COORDINATOR_POLICY.leaseMs): HeartbeatResult {
+    const { taskId, attemptId, nodeId, runEpoch } = checkedFence(fence);
+    return immediate<HeartbeatResult>(this.db, () => {
+      const time = sample(now);
+      const leaseUntil = integer(time + integer(leaseMs, 1));
+      const row = this.db.prepare(`UPDATE task_attempt_schedules SET lease_until=max(lease_until,?),updated_at=max(updated_at,?)
+        WHERE task_id=? AND attempt_id=? AND node_id=? AND run_epoch=? AND slot_phase='held'
+          AND status IN ('running','waiting_approval') AND lease_until>? AND (hot_until IS NULL OR hot_until>?)
+          AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id=? AND current_attempt_id=?) RETURNING lease_until`)
+        .get(leaseUntil, time, taskId, attemptId, nodeId, runEpoch, time, time, taskId, attemptId);
+      return row ? { ok: true, leaseUntil: Number(row.lease_until) } : { ok: false, reason: "stale_or_expired" };
+    });
+  }
+
+  sweepExpiredLeasesAndHot(now: Time): readonly SweptAttempt[] {
+    return immediate(this.db, () => {
+      const time = sample(now);
+      const rows = this.db.prepare(`UPDATE task_attempt_schedules SET slot_phase='draining',
+        lease_until=NULL,hot_until=NULL,updated_at=max(updated_at,?)
+        WHERE slot_phase IN ('starting','held') AND (lease_until<=? OR hot_until<=?)
+        RETURNING task_id,attempt_id,node_id,run_epoch,status`).all(time, time, time);
+      return rows.map(row => {
+        const fence = decodeFence(row);
+        this.attempts.emitStop(fence, time);
+        return { ...fence, status: row.status as AttemptStatus };
+      });
+    });
+  }
+
+  markDrainingForSessionLost(fence: RunFence, now: Time): boolean {
+    const { taskId, attemptId, nodeId, runEpoch } = checkedFence(fence);
+    return immediate(this.db, () => {
+      const time = sample(now);
+      const result = this.db.prepare(`UPDATE task_attempt_schedules SET slot_phase='draining',
+        lease_until=NULL,hot_until=NULL,updated_at=max(updated_at,?)
+        WHERE task_id=? AND attempt_id=? AND node_id=? AND run_epoch=? AND slot_phase='held'`)
+        .run(time, taskId, attemptId, nodeId, runEpoch);
+      if (result.changes !== 1) return false;
+      this.attempts.emitStop(fence, time);
+      return true;
+    });
+  }
+
+  confirmStopped(fence: RunFence, now: Time, opts: RecoveryOptions & {
+    recoveryStatus?: "queued" | "failed";
+  } = {}): ConfirmStoppedResult {
+    const { taskId, attemptId, nodeId, runEpoch } = checkedFence(fence);
+    return immediate<ConfirmStoppedResult>(this.db, () => {
+      const time = sample(now);
+      const match = "task_id=? AND attempt_id=? AND node_id=? AND run_epoch=? AND slot_phase='draining'";
+      const args = [taskId, attemptId, nodeId, runEpoch];
+      const row = this.db.prepare(`SELECT status FROM task_attempt_schedules WHERE ${match}`).get(...args);
+      if (!row) return { ok: false, reason: "stale_or_not_draining" };
+      const has = (state: string) => !!this.db.prepare(
+        "SELECT 1 FROM task_approval_bindings WHERE attempt_id=? AND state=?").get(attemptId, state);
+      // Execution may already have committed an external side effect.
+      const unsafe = has("executing") && (row.status === "running" || row.status === "waiting_approval" || row.status === "queued");
+      const status: AttemptStatus = unsafe ? "failed" :
+        row.status === "running" ? opts.recoveryStatus ?? "queued" : row.status as AttemptStatus;
+      const changed = status !== row.status;
+      requireOne(this.db.prepare(`UPDATE task_attempt_schedules SET slot_phase='free',status=?,
+        lease_until=NULL,hot_until=NULL,updated_at=max(updated_at,?) WHERE ${match}`)
+        .run(status, time, ...args));
+      if (changed && status === "failed") {
+        this.db.prepare("DELETE FROM task_queue WHERE attempt_id=?").run(attemptId);
+        this.db.prepare("UPDATE task_attempts SET phase='closed',updated_at=max(updated_at,?) WHERE attempt_id=?")
+          .run(time, attemptId);
+        this.db.prepare("UPDATE task_approval_bindings SET state='void' WHERE attempt_id=? AND state IN ('pending','ready')")
+          .run(attemptId);
+      }
+      if (opts.cardInbox) {
+        checkInboxOwner(this.db, opts.cardInbox);
+        opts.cardInbox.revokeClaims(fence);
+      }
+      const current = this.db.prepare("SELECT 1 FROM task_card_schedules WHERE task_id=? AND current_attempt_id=?")
+        .get(taskId, attemptId);
+      let requeued = false;
+      if (current) {
+        if (changed) {
+          this.db.prepare("UPDATE task_ledger SET status=?,updated_at=max(updated_at,?) WHERE task_id=?")
+            .run(status, time, taskId);
+        }
+        if (status === "queued") {
+          requeued = this.db.prepare("INSERT OR IGNORE INTO task_queue(attempt_id,priority,enqueued_at) VALUES (?,?,?)")
+            .run(attemptId, has("ready") ? 1 : 0, time).changes === 1;
+        }
+        if (changed || requeued) this.attempts.recomputeQueuePositions(time,
+          integer(opts.queueAgingMs ?? DEFAULT_COORDINATOR_POLICY.queueAgingMs, 1), changed ? new Set([taskId]) : undefined);
+        if (changed) {
+          this.attempts.bumpRevision(taskId);
+          this.attempts.emitTaskUpdated(taskId, time);
+        }
+      }
+      return { ok: true, taskId, attemptId, status, requeued };
+    });
+  }
+
+  verifyAndRepairOnStartup(now: Time, opts: RecoveryOptions = {}): StartupRepairResult {
+    return immediate(this.db, () => {
+      const time = sample(now);
+      const checks = [
+        `SELECT task_id FROM task_attempt_schedules WHERE status IN ('queued','running','waiting_approval')
+          GROUP BY task_id HAVING count(*)>1`,
+        "SELECT task_id FROM task_attempt_schedules WHERE slot_phase<>'free' GROUP BY task_id HAVING count(*)>1",
+        `SELECT c.task_id FROM task_card_schedules c LEFT JOIN task_ledger l USING(task_id)
+          LEFT JOIN task_attempt_schedules a ON a.attempt_id=c.current_attempt_id AND a.task_id=c.task_id
+          WHERE a.status IS NULL OR l.status IS NOT a.status OR a.status='superseded'`,
+      ];
+      checks.forEach((sql, i) => {
+        if (this.db.prepare(sql).get()) throw new Error("Coordinator invariant violated: " + (i + 1));
+      });
+      if (opts.cardInbox) checkInboxOwner(this.db, opts.cardInbox);
+      const stale = this.db.prepare(`SELECT a.* FROM task_attempt_schedules a
+        WHERE EXISTS (SELECT 1 FROM card_inbox i WHERE i.attempt_id=a.attempt_id AND i.status='claimed')
+          AND NOT EXISTS (SELECT 1 FROM task_card_schedules c WHERE c.task_id=a.task_id
+            AND c.current_attempt_id=a.attempt_id AND a.status='running' AND a.slot_phase IN ('starting','held')
+            AND a.lease_until>? AND a.node_id IS NOT NULL AND a.run_epoch>0)`).all(time);
+      const inbox = new SqliteCoordinatorCardInboxTx(this.db);
+      for (const row of stale) {
+        if (row.node_id === null || row.run_epoch === 0) {
+          inbox.revokeAttemptClaims({ taskId: String(row.task_id), attemptId: String(row.attempt_id) });
+        } else (opts.cardInbox ?? inbox).revokeClaims(decodeFence(row));
+      }
+      const revokedClaimAttempts = stale.length;
+      const queued = `SELECT a.attempt_id FROM task_attempt_schedules a JOIN task_card_schedules c USING(task_id)
+        WHERE a.status='queued' AND c.current_attempt_id=a.attempt_id`;
+      const removed = this.db.prepare(`DELETE FROM task_queue WHERE attempt_id NOT IN (${queued})`).run();
+      const added = this.db.prepare(`INSERT INTO task_queue(attempt_id,priority,enqueued_at)
+        SELECT q.attempt_id,EXISTS(SELECT 1 FROM task_approval_bindings b WHERE b.attempt_id=q.attempt_id AND state='ready'),?
+        FROM (${queued}) q WHERE NOT EXISTS (SELECT 1 FROM task_queue t WHERE t.attempt_id=q.attempt_id)
+        ORDER BY q.attempt_id`).run(time);
+      this.attempts.recomputeQueuePositions(time, integer(opts.queueAgingMs ?? DEFAULT_COORDINATOR_POLICY.queueAgingMs, 1));
+      const slots = { starting: [] as RunFence[], held: [] as RunFence[], draining: [] as RunFence[] };
+      for (const row of this.db.prepare("SELECT * FROM task_attempt_schedules WHERE slot_phase<>'free'").all()) {
+        slots[row.slot_phase as keyof typeof slots].push(decodeFence(row));
+      }
+      return { ...slots, repairedQueueCount: Number(removed.changes) + Number(added.changes), revokedClaimAttempts };
+    });
+  }
+}
+
+function checkedFence(fence: RunFence) {
+  const checked = validateRunFence(fence);
+  if (!checked.ok) throw new RangeError(checked.errors.join(", "));
+  return { ...checked.value };
+}
+
+function decodeFence(row: Record<string, unknown>): RunFence {
+  return checkedFence({ taskId: row.task_id as string, attemptId: row.attempt_id as string,
+    nodeId: row.node_id as string, runEpoch: Number(row.run_epoch) });
 }
