@@ -40,7 +40,7 @@ const ALL_TASK_STATUSES: readonly TaskStatus[] = [
 const EXPECTED_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   queued: ["running", "cancelled", "failed"],
   running: ["waiting_approval", "done", "failed", "cancelled"],
-  waiting_approval: ["running", "cancelled", "failed"],
+  waiting_approval: ["running", "queued", "cancelled", "failed"],
   done: [],
   failed: [],
   cancelled: [],
