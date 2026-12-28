@@ -190,6 +190,16 @@ export type MarkOverdueResult =
   | { readonly kind: "marked"; readonly record: ApprovalRecord }
   | { readonly kind: "skipped" };
 
+export interface PendingApprovalCursor {
+  readonly expiresAt: TimestampMs;
+  readonly approvalId: string;
+}
+
+export interface ReadyApprovalCursor {
+  readonly decidedAt: TimestampMs;
+  readonly approvalId: string;
+}
+
 export interface ApprovalStore {
   get(approvalId: string): ApprovalRecord | undefined;
   getByCallKey(key: ApprovalCallKey): ApprovalRecord | undefined;
@@ -199,7 +209,8 @@ export interface ApprovalStore {
   markOverdue(approvalId: string, now: ApprovalClock): MarkOverdueResult;
   listDuePending(nowMs: TimestampMs, limit?: number): readonly DueApprovalItem[];
   nextDueExpiresAt(): TimestampMs | undefined;
-  listReady(limit?: number): readonly ApprovalRecord[];
+  listPending?(limit?: number, after?: PendingApprovalCursor): readonly ApprovalRecord[];
+  listReady(limit?: number, after?: ReadyApprovalCursor): readonly ApprovalRecord[];
   listStarted(limit?: number): readonly ApprovalRecord[];
   invalidateAttemptApprovals(taskId: TaskId, attemptId: AttemptId, now: ApprovalClock): number;
 }
