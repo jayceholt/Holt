@@ -1,6 +1,6 @@
 import type { NodeId, RiskLevel, SessionId, TaskId, TimestampMs } from "./primitives.js";
 import type { ApprovalDecision, ApprovalGateRequest, ToolHookInput } from "./guard.js";
-import type { WorkerDriver } from "./ledger.js";
+import type { TaskStatus, WorkerDriver } from "./ledger.js";
 import type { AttemptId } from "./task-card.js";
 
 export type ToolCallId = string;
@@ -104,7 +104,7 @@ export type ApprovalResumeReceipt =
   | { readonly kind: "resumed_hot"; readonly taskId: TaskId }
   | { readonly kind: "queued_fast"; readonly taskId: TaskId }
   | { readonly kind: "cancelled"; readonly taskId: TaskId }
-  | { readonly kind: "ignored"; readonly reason: "stale_attempt" | "already_consumed" | "terminal" };
+  | { readonly kind: "ignored"; readonly reason: "stale_attempt" | "already_consumed" | "terminal" | "not_eligible" | "stale_fence" };
 
 export interface ApprovalCoordinatorPort {
   onApprovalWaiting(signal: ApprovalWaitingSignal): Promise<void>;
@@ -128,7 +128,7 @@ export interface TaskRunBinding {
 }
 
 export interface TaskExecutionFenceStore {
-  getRunBinding(taskId: TaskId): TaskRunBinding | undefined;
+  getRunBinding(taskId: TaskId): (TaskRunBinding & { readonly status: TaskStatus }) | undefined;
   bindRunFence(binding: TaskRunBinding, nowMs: TimestampMs): boolean;
   rotateRunFence(expected: TaskRunBinding, nextFence: ApprovalRunFence | null, nowMs: TimestampMs): boolean;
 }
@@ -202,4 +202,64 @@ export interface ApprovalStore {
   listReady(limit?: number): readonly ApprovalRecord[];
   listStarted(limit?: number): readonly ApprovalRecord[];
   invalidateAttemptApprovals(taskId: TaskId, attemptId: AttemptId, now: ApprovalClock): number;
+}
+
+export type ApprovalExecutionPath = "hot" | "cold";
+
+interface TimedAttempt {
+  readonly taskId: TaskId;
+  readonly attemptId: AttemptId;
+  readonly now: ApprovalClock;
+}
+
+export interface EnqueueColdResumeInput extends TimedAttempt {
+  readonly approvalId: string;
+}
+
+export interface ReleaseHotGraceInput extends EnqueueColdResumeInput {
+  readonly expectedFence: ApprovalRunFence;
+  readonly sessionLost?: boolean;
+}
+
+export type EnqueueColdResumeResult =
+  | { readonly kind: "queued"; readonly intent: ApprovalResumeIntent }
+  | { readonly kind: "skipped" };
+
+export interface ClaimApprovedExecutionInput extends EnqueueColdResumeInput {
+  readonly path: ApprovalExecutionPath;
+  readonly nextFence: ApprovalRunFence;
+}
+
+export type ClaimApprovedExecutionResult =
+  | {
+      readonly ok: true;
+      readonly approvalId: string;
+      readonly outcome: "approve" | "edit_args" | "reject" | "downgrade";
+      readonly phase: "started" | "done";
+      readonly effectiveArgs: ToolArgs | null;
+      readonly proposal: SafeToolProposal;
+      readonly result: Readonly<Record<string, JsonValue>> | null;
+      readonly runFence: ApprovalRunFence;
+    }
+  | { readonly ok: false; readonly reason: "stale_or_ineligible" | "already_claimed" };
+
+export interface CompleteApprovedExecutionInput extends EnqueueColdResumeInput {
+  readonly runFence: ApprovalRunFence;
+  readonly result: Readonly<Record<string, JsonValue>>;
+}
+
+export type MarkUncertainInput = EnqueueColdResumeInput;
+
+export interface CancelWaitingTaskInput extends TimedAttempt {
+  readonly summary?: string;
+}
+
+export interface ApprovalExecutionStore extends TaskExecutionFenceStore {
+  readonly hotGraceMs: number;
+  releaseHotGrace(input: ReleaseHotGraceInput): boolean;
+  enqueueColdResume(input: EnqueueColdResumeInput): EnqueueColdResumeResult;
+  claimApprovedExecution(input: ClaimApprovedExecutionInput): ClaimApprovedExecutionResult;
+  completeApprovedExecution(input: CompleteApprovedExecutionInput): boolean;
+  markStartedUncertain(input: MarkUncertainInput): boolean;
+  cancelWaitingTask(input: CancelWaitingTaskInput): boolean;
 }
