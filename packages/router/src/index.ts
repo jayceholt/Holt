@@ -14,3 +14,4 @@ export * from "./card-delivery-plan.js";
 export * from "./card-intent.js";
 export * from "./card-dedup.js";
 export * from "./card-prompt-handler.js";
+export * from "./command-category-handler.js";
