@@ -1,3 +1,4 @@
+import { SqliteSchedulingStore } from "./scheduling-store.js";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import {
   DEFAULT_COORDINATOR_POLICY, validateCoordinatorCommand, isTerminalAttemptStatus,
@@ -40,9 +41,11 @@ function decodeLimit(row: Row): SchedulerLimit {
 
 export class SqliteCoordinatorStore {
   readonly attempts: SqliteAttemptStore;
+  readonly scheduling: SqliteSchedulingStore;
   constructor(private readonly db: DatabaseSync) {
     registerDbOwner(this, db);
     this.attempts = new SqliteAttemptStore(db);
+    this.scheduling = new SqliteSchedulingStore(db, this.attempts);
   }
 
   isManagedCard(taskId: TaskId): boolean {

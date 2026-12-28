@@ -10,3 +10,4 @@ export {
   type CoordinatorPolicy,
 } from "@holt/contracts";
 export { TaskCoordinator, newAttemptId } from "./coordinator.js";
+export { TaskScheduler, type ScheduleDispatchResult } from "./scheduler.js";
