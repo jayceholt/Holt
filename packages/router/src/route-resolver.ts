@@ -72,6 +72,7 @@ function hasDataMethod(target: unknown, method: string, optional = false): boole
   return optional;
 }
 
+/** @deprecated V2 card routing uses CardRouteResolver (DefaultCardRouteResolver). */
 export class RouteResolver implements PromptRouteResolver {
   private readonly routeTable: RouteTableStore;
   private readonly taskLedger: TaskLedgerStore;
