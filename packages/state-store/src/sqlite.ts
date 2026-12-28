@@ -1,4 +1,4 @@
-import { verifyCardRoutingSchema, tokenizeSql, verifyTaskCardSchema, type SqlToken } from "@holt/bootstrap";
+import { verifyTaskCoordinatorSchema, verifyCardRoutingSchema, tokenizeSql, verifyTaskCardSchema, type SqlToken } from "@holt/bootstrap";
 import type { DatabaseSync } from "node:sqlite";
 
 // Allow extra columns in newer schemas.
@@ -90,7 +90,7 @@ export function verifySchema(db: DatabaseSync): void {
   }
   if (!table.get("schema_migrations")) throw new Error("Missing schema_migrations table");
   const migration = db.prepare("SELECT 1 FROM schema_migrations WHERE version = ? AND name = ? COLLATE BINARY");
-  const names = ["phase0_initial_schema", "ingress_inbox_schema", "task_card_inbox_schema", "card_routing_schema"];
+  const names = ["phase0_initial_schema", "ingress_inbox_schema", "task_card_inbox_schema", "card_routing_schema", "task_coordinator_schema"];
   for (const [i, name] of names.entries()) {
     if (!migration.get(i + 1, name)) throw new Error(`Unexpected schema migration at version ${i + 1}`);
   }
@@ -114,6 +114,7 @@ export function verifySchema(db: DatabaseSync): void {
   }
   verifyTaskCardSchema(db);
   verifyCardRoutingSchema(db);
+  verifyTaskCoordinatorSchema(db);
 }
 
 // Node 22 truncates SQLite TEXT at NUL. Check in SQLite before trusting the

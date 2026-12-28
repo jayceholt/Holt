@@ -118,6 +118,9 @@ export class SqliteTaskLedgerStore implements TaskLedgerStore {
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      if (this.db.prepare("SELECT 1 FROM task_card_schedules WHERE task_id = ?").get(taskId)) {
+        throw new Error(`Coordinator-managed task ${taskId} must transition via the task coordinator`);
+      }
       if (this.db.prepare("SELECT 1 FROM task_cards WHERE card_id = ?").get(taskId)) {
         throw new Error(`Managed task ${taskId} must transition via SqliteTaskCardStore with Attempt fencing`);
       }
