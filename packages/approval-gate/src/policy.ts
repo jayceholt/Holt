@@ -119,7 +119,7 @@ function isFinalizationRegistryObject(value: object): boolean {
   }
 }
 
-function isPlainObject(value: unknown): value is object {
+export function isPlainObject(value: unknown): value is object {
   if (typeof value !== "object" || value === null || types.isProxy(value) || Array.isArray(value)) {
     return false;
   }
@@ -133,7 +133,7 @@ function isPlainObject(value: unknown): value is object {
   return Object.prototype.toString.call(value) === "[object Object]";
 }
 
-function dataValue(object: object, key: string): unknown {
+export function dataValue(object: object, key: string): unknown {
   const descriptor = Object.getOwnPropertyDescriptor(object, key);
   if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) {
     throw new TypeError("Expected an enumerable data property");
@@ -258,4 +258,8 @@ export function computeProposalHash(input: ApprovalCallKey & {
   const fields = ["taskId", "attemptId", "toolCallId", "toolName", "riskLevel", "proposal"];
   const tuple = [APPROVAL_PROPOSAL_DOMAIN, ...fields.map((key) => dataValue(input, key))];
   return createHash("sha256").update(serialize(tuple)).digest("hex");
+}
+
+export function cleanText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && !/[\0\uD800-\uDFFF]/u.test(value);
 }

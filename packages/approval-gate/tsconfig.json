@@ -5,7 +5,9 @@
     "outDir": "dist"
   },
   "references": [
-    { "path": "../contracts" }
+    { "path": "../contracts" },
+    { "path": "../bootstrap" },
+    { "path": "../state-store" }
   ],
   "include": ["src/**/*.ts"]
 }
