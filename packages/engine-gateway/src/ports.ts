@@ -1,5 +1,5 @@
 import type {
-  AttemptStart, AttemptWakeReason, CardClaimToken, DriverToolPort, RunFence, StaticPrefixSpec, TimestampMs,
+  JsonValue, AttemptStart, AttemptWakeReason, CardClaimToken, DriverToolPort, RunFence, StaticPrefixSpec, TimestampMs,
   WorkerEngine, WorkerReceiptEnvelope, WorkerRunBinding,
 } from "@holt/contracts";
 
@@ -9,12 +9,23 @@ export interface PrefixLoaderPort {
 
 export interface ActiveWorkerRunSnapshot {
   readonly binding: WorkerRunBinding;
+  readonly parkedApprovalId?: string;
+  readonly parkedClaim?: CardClaimToken;
   readonly engine: WorkerEngine;
   readonly model: string;
   readonly prefix: StaticPrefixSpec;
 }
 
+export interface ApprovalRunSnapshot extends Pick<ActiveWorkerRunSnapshot, "engine" | "prefix"> {
+  readonly binding: WorkerRunBinding;
+  readonly approvalId: string;
+  readonly path: "hot" | "cold";
+}
+
 export interface WorkerRunLookupPort {
+  getApprovalRun?(fence: RunFence, now: () => number): ApprovalRunSnapshot | undefined;
+  getWaitingApprovalId?(fence: RunFence): string | undefined;
+  isWaitingApproval?(fence: RunFence): boolean;
   getActiveRun(fence: RunFence): ActiveWorkerRunSnapshot | undefined;
 }
 
@@ -54,7 +65,15 @@ export interface CheckpointOptions {
   readonly runLookup: WorkerRunLookupPort;
   readonly checkpoint: FencedCheckpointPort;
   readonly receiptSink: WorkerReceiptSinkPort;
-  readonly createToolPort?: (active: ActiveWorkerRunSnapshot) => DriverToolPort;
+  readonly executeApproval?: (run: ApprovalRunSnapshot, signal: AbortSignal) =>
+    Promise<{ readonly approvalId: string; readonly result: JsonValue } | undefined>;
+  readonly onFaultNotificationError?: (error: unknown, fence: RunFence) => void;
+  readonly resolveResumedApproval?: (active: ActiveWorkerRunSnapshot, signal: AbortSignal) =>
+    Promise<{ readonly approvalId: string; readonly result: JsonValue } | undefined>;
+  readonly createToolPort?: (active: ActiveWorkerRunSnapshot) => {
+    invoke(call: Parameters<DriverToolPort["invoke"]>[0], isOpen?: () => boolean): ReturnType<DriverToolPort["invoke"]>;
+    markApprovalConsumed?(id: string): void;
+  };
   readonly leaseMs?: number;
   readonly now?: () => number;
   readonly onSessionFault?: (fence: RunFence, reason: "protocol_fault" | "session_lost", error: unknown) => void | Promise<void>;
