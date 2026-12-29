@@ -154,7 +154,7 @@ export interface AttemptStart {
   readonly baseOid: string;
 }
 
-export type AttemptWakeReason = "card_inbox" | "approval_resolved";
+export type AttemptWakeReason = "run_confirmed" | "card_inbox" | "approval_resolved";
 
 export interface AttemptWakeSignal {
   readonly kind: "attempt.wake";
