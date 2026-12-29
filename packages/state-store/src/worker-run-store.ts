@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { isApprovalRunFenceUuid, type AttemptId, type TimestampMs, type WorkerEngine,
+import { SqliteTaskCardStore } from "./task-card-store.js";
+import { validateRunFence, type RunFence, isApprovalRunFenceUuid, type AttemptId, type TimestampMs, type WorkerEngine,
   type WorkerRunBinding, type WorkerRunStopReason } from "@holt/contracts";
 import { sqliteText } from "./sqlite.js";
 import { inImmediateTx } from "./transaction.js";
@@ -48,6 +49,25 @@ export class SqliteWorkerRunStore {
   get(attemptId: AttemptId, runEpoch: number): WorkerRunRecord | undefined {
     const row = this.db.prepare(selectRun + " WHERE attempt_id=? AND run_epoch=?").get(sqliteText(attemptId), runNumber(runEpoch));
     return row && { ...row } as unknown as WorkerRunRecord;
+  }
+
+  getActiveRun(input: RunFence, now: () => TimestampMs = Date.now) {
+    const checked = validateRunFence(input);
+    if (!checked.ok) return;
+    const fence = checked.value;
+    return inImmediateTx(this.db, () => {
+      const time = now();
+      const row = this.db.prepare(`SELECT a.turn_no,r.gate_fence FROM task_attempt_schedules a
+        JOIN worker_runs r ON r.attempt_id=a.attempt_id AND r.run_epoch=a.run_epoch
+        WHERE a.attempt_id=? AND a.run_epoch=? AND a.slot_phase='held' AND r.stop_reason IS NULL`)
+        .get(fence.attemptId, fence.runEpoch);
+      if (!row) return;
+      const binding = { fence, turnNo: Number(row.turn_no), approvalRunFence: String(row.gate_fence) };
+      const attempt = new SqliteTaskCardStore(this.db).getAttempt(fence.attemptId);
+      if (!attempt || !this.isRunFenceActiveInTx(binding, attempt.engine, time)) return;
+      const { engine, model, prefix } = attempt;
+      return { binding, engine, model, prefix };
+    });
   }
 
   getActive(attemptId: AttemptId): WorkerRunRecord | undefined {

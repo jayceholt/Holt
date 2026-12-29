@@ -76,11 +76,12 @@ export interface ReservedAttemptSlot {
   readonly ticket: number;
   readonly revision: number;
   readonly startDeadline: TimestampMs;
+  readonly gateFence?: string;
   readonly startEventId: string;
 }
 
 export type ConfirmStartedResult =
-  | { readonly ok: true; readonly turnNo: number; readonly leaseUntil: TimestampMs }
+  | { readonly ok: true; readonly gateFence?: string; readonly turnNo: number; readonly leaseUntil: TimestampMs }
   | { readonly ok: false; readonly reason: "stale_or_expired" };
 
 export interface SchedulerStorePort {
@@ -92,14 +93,15 @@ export interface SchedulerStorePort {
       recoveryStatus?: "queued" | "failed";
     }): ConfirmStoppedResult;
     verifyAndRepairOnStartup(now: Time, opts?: RecoveryOptions): StartupRepairResult;
-    reserveNextSlot(now: TimestampMs | CoordinatorClock, policy?: Partial<CoordinatorPolicy>): ReservedAttemptSlot | undefined;
-    confirmStarted(fence: RunFence, now: TimestampMs | CoordinatorClock, leaseMs?: number): ConfirmStartedResult;
+    reserveNextSlot(now: TimestampMs | CoordinatorClock, policy?: Partial<CoordinatorPolicy>, options?: { workerRuntime?: boolean }): ReservedAttemptSlot | undefined;
+    confirmStarted(fence: RunFence, now: TimestampMs | CoordinatorClock, leaseMs?: number, options?: { workerRuntime?: boolean }): ConfirmStartedResult;
     recomputeQueuePositions(now: TimestampMs | CoordinatorClock, queueAgingMs?: number):
       readonly { taskId: TaskId; attemptId: AttemptId; queuePosition: number }[];
   };
 }
 
 export interface MailboxPort {
+  get?(eventId: string): MailboxEvent | undefined;
   listPending(direction?: "inbound" | "outbound", limit?: number): MailboxEvent[];
   ack(eventId: string): boolean;
 }

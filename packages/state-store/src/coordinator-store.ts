@@ -234,22 +234,6 @@ export class SqliteCoordinatorStore {
     });
   }
 
-  private retire(old: CoordinatorAttempt, status: "superseded" | "cancelled", nowMs: TimestampMs): void {
-    const { taskId, attemptId } = old;
-    const changed = this.db.prepare(`UPDATE task_attempt_schedules SET status=?,
-      slot_phase=CASE WHEN slot_phase='free' THEN 'free' ELSE 'draining' END,
-      lease_until=NULL,hot_until=NULL,updated_at=max(updated_at,?)
-      WHERE task_id=? AND attempt_id=? AND status IN ('queued','running','waiting_approval')
-      AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id=? AND current_attempt_id=?)`)
-      .run(status, nowMs, taskId, attemptId, taskId, attemptId);
-    if (!changed.changes) throw new CoordinatorCommandError("attempt_mismatch", "Attempt changed");
-    this.db.prepare("UPDATE task_attempts SET phase=?,updated_at=max(updated_at,?) WHERE attempt_id=?")
-      .run(status === "cancelled" ? "closed" : status, nowMs, attemptId);
-    this.db.prepare("DELETE FROM task_queue WHERE attempt_id=?").run(attemptId);
-    this.db.prepare("UPDATE task_approval_bindings SET state='void' WHERE attempt_id=? AND state IN ('pending','ready')")
-      .run(attemptId);
-  }
-
   private stopOld(old: CoordinatorAttempt, opts: InboxOptions): void {
     const { taskId, attemptId, nodeId, runEpoch } = old;
     if (nodeId === null || runEpoch <= 0) return;
@@ -271,7 +255,7 @@ export class SqliteCoordinatorStore {
         .get(expectedAttemptId)) {
         throw new CoordinatorCommandError("unknown_external_action", "An approved action is executing");
       }
-      this.retire(current, "superseded", nowMs);
+      retireAttemptInTx(this.db, current, "superseded", nowMs);
       const revision = this.db.prepare(`UPDATE task_cards SET revision=revision+1,task_kind=?,expected_horizon=?,
         scope_summary=?,acceptance_json=?,preferred_engine=?,static_prefix_hash=?,static_inputs_ref=?
         WHERE card_id=? RETURNING revision`).get(spec.taskKind, spec.expectedHorizon, scope(goal),
@@ -298,7 +282,7 @@ export class SqliteCoordinatorStore {
         .get(current.attemptId)) {
         throw new CoordinatorCommandError("unknown_external_action", "An approved action is executing");
       }
-      this.retire(current, "cancelled", opts.nowMs);
+      retireAttemptInTx(this.db, current, "cancelled", opts.nowMs);
       this.db.prepare("UPDATE task_ledger SET status='cancelled',updated_at=max(updated_at,?) WHERE task_id=?")
         .run(opts.nowMs, taskId);
       const revision = this.attempts.bumpRevision(taskId);
@@ -315,4 +299,20 @@ type CommandOptions = BaseOptions & { cardInbox?: CoordinatorCardInboxTx; agingM
 
 function scope(goal: string): string {
   return Array.from(goal.trim()).slice(0, 512).join("").trimEnd();
+}
+
+export function retireAttemptInTx(db: DatabaseSync, old: CoordinatorAttempt, status: "superseded" | "cancelled", nowMs: TimestampMs): void {
+  const { taskId, attemptId } = old;
+  const changed = db.prepare(`UPDATE task_attempt_schedules SET status=?,
+    slot_phase=CASE WHEN slot_phase='free' THEN 'free' ELSE 'draining' END,
+    lease_until=NULL,hot_until=NULL,updated_at=max(updated_at,?)
+    WHERE task_id=? AND attempt_id=? AND status IN ('queued','running','waiting_approval')
+    AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id=? AND current_attempt_id=?)`)
+    .run(status, nowMs, taskId, attemptId, taskId, attemptId);
+  if (!changed.changes) throw new CoordinatorCommandError("attempt_mismatch", "Attempt changed");
+  db.prepare("UPDATE task_attempts SET phase=?,updated_at=max(updated_at,?) WHERE attempt_id=?")
+    .run(status === "cancelled" ? "closed" : status, nowMs, attemptId);
+  db.prepare("DELETE FROM task_queue WHERE attempt_id=?").run(attemptId);
+  db.prepare("UPDATE task_approval_bindings SET state='void' WHERE attempt_id=? AND state IN ('pending','ready')")
+    .run(attemptId);
 }
