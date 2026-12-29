@@ -1,3 +1,4 @@
+import { ProtocolFault } from "./adapters/ndjson.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DriverStepInput, WorkerRunBinding } from "@holt/contracts";
 import {
@@ -114,7 +115,7 @@ export class CheckpointSessionLoop implements EngineSessionHandle {
     } catch (error) {
       if (this.stopped) return this.stopSessionOnce();
       this.stopped = true;
-      const reason = error instanceof ProtocolError || error instanceof WorkerPrefixMismatchError
+      const reason = error instanceof ProtocolFault || error instanceof ProtocolError || error instanceof WorkerPrefixMismatchError
         ? "protocol_fault" : "session_lost";
       // A supervisor callback may re-enter stop(). Never join it from the running loop.
       const fence = this.input.start.fence;
@@ -204,11 +205,14 @@ export class CheckpointSessionLoop implements EngineSessionHandle {
       },
     });
 
+    const fault = "fault" in this.session && this.session.fault instanceof AbortSignal ? this.session.fault : undefined;
+    fault?.addEventListener("abort", () => this.latch.signal(), { once: true });
     let suspended: { id: string; claim: CardClaimToken | undefined; turnNo: number } | undefined;
     if (waitingAtStartup || initial.parkedApprovalId || initial.parkedClaim) {
       suspended = { id: blockingId(waitingAtStartup ?? initial.parkedApprovalId), claim: initial.parkedClaim, turnNo: initial.binding.turnNo };
     }
     while (!this.stopped) {
+      fault?.throwIfAborted();
       const observed = this.latch.snapshot();
       let active = runLookup.getActiveRun(fence);
       if (!active) {
