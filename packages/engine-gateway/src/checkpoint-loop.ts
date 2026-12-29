@@ -2,7 +2,7 @@ import { ProtocolFault } from "./adapters/ndjson.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DriverStepInput, WorkerRunBinding } from "@holt/contracts";
 import {
-  validateDriverStepResult, workerReceiptId, type CardClaimToken, type AttemptWakeReason, type EngineSession, type WorkerDriverV2,
+  validateDriverStepIntake, workerReceiptId, type CardClaimToken, type AttemptWakeReason, type EngineSession, type WorkerDriverV2,
 } from "@holt/contracts";
 import type { ApprovalRunSnapshot, CheckpointOptions, EngineSessionCreateInput, EngineSessionHandle } from "./ports.js";
 import { loadVerifiedStaticPrefix, WorkerPrefixMismatchError } from "./prefix-loader.js";
@@ -270,7 +270,7 @@ export class CheckpointSessionLoop implements EngineSessionHandle {
       });
       const parkedDuringStep = turn.parked;
       if (this.stopped) return;
-      const checked = validateDriverStepResult(raw, fence);
+      const checked = validateDriverStepIntake(raw);
       if (!checked.ok) throw new ProtocolError(checked.errors.join(", "));
       const step = checked.value;
       if (claimed && !step.guidanceApplied) throw new ProtocolError("Driver did not apply claimed guidance");
@@ -279,11 +279,18 @@ export class CheckpointSessionLoop implements EngineSessionHandle {
         continue;
       }
       suspended = undefined;
-      const { outcome } = await receiptSink.submit({
+      const envelope = {
         version: 1, kind: "worker.receipt", receiptId: workerReceiptId(fence, turnNo), fence, turnNo, engine,
         phase: step.phase, summary: step.summary, artifactRefs: step.artifactRefs, tokenUsage: step.tokenUsage,
         appliedClaim: claimed?.token ?? parkedClaim ?? null, finishedAt: now(),
-      });
+      } as const;
+      let { outcome } = await receiptSink.submit(envelope);
+      // Poll the same durable checkpoint without re-entering the driver.
+      while (outcome === "received" && !this.stopped) {
+        await this.latch.wait(this.latch.snapshot(), 1000);
+        if (this.stopped) return;
+        outcome = (await receiptSink.submit(envelope)).outcome;
+      }
       if (outcome !== "progress" && outcome !== "continue_card_inbox") return;
       this.needsStep = outcome === "progress";
     }

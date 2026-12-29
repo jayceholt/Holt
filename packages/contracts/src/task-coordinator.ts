@@ -222,7 +222,7 @@ function record(input: unknown, ...keys: string[]) {
 }
 
 // Never iterate an untrusted array or resolve holes through its prototype.
-function strings(input: unknown): readonly string[] | undefined {
+export function validatedStrings(input: unknown): readonly string[] | undefined {
   if (types.isProxy(input) || !Array.isArray(input) || Object.getPrototypeOf(input) !== Array.prototype) return;
   if (Reflect.ownKeys(input).length !== input.length + 1) return;
   const result: string[] = [];
@@ -238,7 +238,7 @@ export function validateCardSpec(input: unknown): ValidationResult<CardSpec> {
   const data = record(input, "taskKind", "acceptanceCriteria", "expectedHorizon", "prefixManifestRef", "staticPrefixHash");
   if (!data) return failure("Invalid CardSpec");
   const { taskKind, expectedHorizon, prefixManifestRef, staticPrefixHash } = data;
-  const acceptanceCriteria = strings(data.acceptanceCriteria);
+  const acceptanceCriteria = validatedStrings(data.acceptanceCriteria);
   if (!clean(taskKind) || !acceptanceCriteria?.length || !clean(prefixManifestRef)
       || (expectedHorizon !== "short" && expectedHorizon !== "long")
       || typeof staticPrefixHash !== "string" || !/^[0-9a-f]{64}$/.test(staticPrefixHash)) {
@@ -260,7 +260,7 @@ export function validateRunFence(input: unknown): ValidationResult<RunFence> {
 export function validateAttemptScopedArtifactRefs(
   input: unknown, taskId: TaskId, nodeId: NodeId, attemptId: AttemptId,
 ): ValidationResult<readonly ArtifactUri[]> {
-  const refs = strings(input);
+  const refs = validatedStrings(input);
   if (!refs || !segment(taskId) || !segment(nodeId) || !isAttemptIdHex(attemptId)) {
     return failure("Invalid artifact references or scope");
   }
@@ -309,8 +309,8 @@ function dispatchSnapshot(input: unknown): ValidationResult<TaskDispatch> {
     "workspaceRef", "memoryHints", "createdAt");
   if (!data || !clean(data.goal) || !clean(data.sessionId) || !clean(data.workspaceRef)
       || !segment(data.taskId) || !segment(data.nodeId) || !integer(data.createdAt, 0)) return failure("Invalid dispatch");
-  data.constraints = strings(data.constraints);
-  data.memoryHints = strings(data.memoryHints);
+  data.constraints = validatedStrings(data.constraints);
+  data.memoryHints = validatedStrings(data.memoryHints);
   return validateTaskDispatch(Object.freeze(data));
 }
 
@@ -352,7 +352,7 @@ export function validateCoordinatorCommand(input: unknown): ValidationResult<Coo
         return failure("Invalid restart command");
       }
       const { goal, engine, preferredNodeId, baseOid } = next;
-      const constraints = strings(next.constraints);
+      const constraints = validatedStrings(next.constraints);
       if (!clean(goal) || !constraints || !segment(preferredNodeId) || !isGitOid(baseOid)
           || (engine !== "pi" && engine !== "codex" && engine !== "agy")) return failure("Invalid restart parameters");
       const spec = validateCardSpec(next.spec);

@@ -41,7 +41,7 @@ export interface FencedCheckpointPort {
 }
 
 export interface ReceiptSubmitResult {
-  readonly outcome: "progress" | "continue_card_inbox" | "settled" | "stale" | "invalid";
+  readonly outcome: "received" | "progress" | "continue_card_inbox" | "settled" | "stale" | "invalid";
   readonly nextTurnNo?: number;
 }
 

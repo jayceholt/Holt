@@ -36,6 +36,10 @@ function seed(at: number): WorkspaceSnapshot {
           { kind: "pr", label: "PR #12", href: "./pull/12" },
         ]),
     ],
+    receipts: [{ type: "receipt.ready", eventId: "wr1." + "a".repeat(32) + ".1.1", attemptId: "a".repeat(32),
+      sessionId: "demo", taskId: "t-103", phase: "done", outcome: "settled", timestamp: at,
+      report: "周报已整理，等待确认。", artifactRefs: [],
+      tokenUsage: { inputTokens: null, outputTokens: null, cacheReadTokens: null } }],
     approvals: [{
       approvalId: "ap-101", taskId: "t-101", riskLevel: "L2_EXTERNAL_WRITE",
       actionSummary: "推送 feat/export 分支到 origin 并向 main 提交 PR",
@@ -196,6 +200,9 @@ export function createSimulatorClient(options: {
       update(task, "已归档", now());
     },
 
+    async ackReceipt(id) {
+      state.receipts = state.receipts?.filter(r => r.eventId !== id);
+    },
     async decideApproval(approvalId, { decision, reason }) {
       const item = state.approvals.find(a => a.approvalId === approvalId);
       if (!item) throw new Error("审批不存在: " + approvalId);

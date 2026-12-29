@@ -1,6 +1,6 @@
 import { types } from "node:util";
 import { clean, failure, fields, integer, only, success } from "./card-validation.js";
-import { validateAttemptScopedArtifactRefs, validateRunFence } from "./task-coordinator.js";
+import { validatedStrings, validateAttemptScopedArtifactRefs, validateRunFence } from "./task-coordinator.js";
 import type { ValidationResult } from "./validators.js";
 import type { ArtifactUri, SessionId, TaskId, TimestampMs } from "./primitives.js";
 import type { AttemptId } from "./task-card.js";
@@ -55,6 +55,7 @@ export interface ForegroundLlmPort {
 
 export interface ReceiptReadyEvent {
   readonly type: "receipt.ready";
+  readonly engine?: WorkerEngine;
   readonly eventId: string;
   readonly taskId: TaskId;
   readonly attemptId: AttemptId;
@@ -99,7 +100,7 @@ function validateClaim(input: unknown, fence: RunFence): ValidationResult<CardCl
   return success({ cardSeq: data.cardSeq, claimEpoch: data.claimEpoch, cardId: fence.taskId, attemptId: fence.attemptId });
 }
 
-export function validateWorkerReceiptEnvelope(input: unknown): ValidationResult<WorkerReceiptEnvelope> {
+export function validateReceiptIntake(input: unknown): ValidationResult<WorkerReceiptEnvelope> {
   const data = types.isModuleNamespaceObject(input) ? undefined : fields(input);
   if (!data || !only(data, "version", "kind", "receiptId", "fence", "turnNo", "engine", "phase",
       "summary", "artifactRefs", "tokenUsage", "appliedClaim", "finishedAt")) return failure("Invalid receipt envelope");
@@ -112,8 +113,9 @@ export function validateWorkerReceiptEnvelope(input: unknown): ValidationResult<
   if ((engine !== "pi" && engine !== "codex" && engine !== "agy")
       || (phase !== "progress" && phase !== "done" && phase !== "blocked" && phase !== "failed")
       || !clean(summary) || !integer(finishedAt) || Object.is(finishedAt, -0)) return failure("Invalid receipt fields");
-  const refs = validateAttemptScopedArtifactRefs(data.artifactRefs, fence.taskId, fence.nodeId, fence.attemptId);
-  if (!refs.ok) return refs;
+  const refs = validatedStrings(data.artifactRefs);
+  if (!refs || refs.length > 256 || refs.some(ref => ref.length > 4096) || summary.length > 65536)
+    return failure("Invalid receipt size or references");
   const usage = validateWorkerTokenUsage(data.tokenUsage);
   if (!usage.ok) return usage;
   let appliedClaim: CardClaimToken | null = null;
@@ -124,7 +126,7 @@ export function validateWorkerReceiptEnvelope(input: unknown): ValidationResult<
   }
   return success<WorkerReceiptEnvelope>({
     version, kind, receiptId, fence, turnNo, engine, phase, summary, finishedAt,
-    artifactRefs: refs.value, tokenUsage: usage.value, appliedClaim,
+    artifactRefs: refs as readonly ArtifactUri[], tokenUsage: usage.value, appliedClaim,
   });
 }
 
@@ -134,4 +136,13 @@ export function validateAckReceiptRequest(input: unknown): ValidationResult<AckR
     return failure("Invalid receipt acknowledgement");
   }
   return success({ eventId: data.eventId });
+}
+
+export function validateWorkerReceiptEnvelope(input: unknown): ValidationResult<WorkerReceiptEnvelope> {
+  const checked = validateReceiptIntake(input);
+  if (!checked.ok) return checked;
+  const { fence, artifactRefs } = checked.value;
+  if (new Set(artifactRefs).size !== artifactRefs.length) return failure("Duplicate artifact URI");
+  const refs = validateAttemptScopedArtifactRefs(artifactRefs, fence.taskId, fence.nodeId, fence.attemptId);
+  return refs.ok ? checked : refs;
 }

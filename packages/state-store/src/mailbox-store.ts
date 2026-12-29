@@ -87,6 +87,7 @@ export class SqliteMailboxStore implements MailboxStore {
     const result = this.db.prepare(
       `UPDATE mailbox_events SET consumed = 1 WHERE event_id = ? AND consumed = 0
         AND NOT (direction = 'inbound' AND event_id GLOB 'wr1.*')
+        AND json_extract(payload_json,'$.kind') IS NOT 'worker.receipt'
         AND NOT EXISTS (SELECT 1 FROM main.worker_receipts r WHERE r.event_id = mailbox_events.event_id)`,
     ).run(sqliteText(eventId));
     return Number(result.changes) > 0;

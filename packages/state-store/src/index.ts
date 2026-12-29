@@ -19,3 +19,4 @@ export { SqliteApprovalStore } from "./approval-store.js";
 export { ApprovalExecutionStorageError, DEFAULT_HOT_GRACE_MS, SqliteApprovalExecutionStore } from "./approval-execution.js";
 export * from "./worker-run-store.js";
 export * from "./worker-receipt-store.js";
+export * from "./coordinator-lock.js";

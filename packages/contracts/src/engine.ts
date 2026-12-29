@@ -1,6 +1,6 @@
 import { types } from "node:util";
 import { clean, failure, fields, integer, only, success } from "./card-validation.js";
-import { validateAttemptScopedArtifactRefs, validateRunFence } from "./task-coordinator.js";
+import { validatedStrings, validateAttemptScopedArtifactRefs, validateRunFence } from "./task-coordinator.js";
 import type { ValidationResult } from "./validators.js";
 import type { WorkerReceipt } from "./ledger.js";
 import type {
@@ -169,21 +169,30 @@ export function toLegacyWorkerReceiptUsage(usage: WorkerTokenUsage): WorkerRecei
   return Object.freeze({ inputTokens, outputTokens, cacheReadTokens, ...(costUsd !== undefined ? { costUsd } : {}) });
 }
 
-export function validateDriverStepResult(
-  input: unknown, scope: { taskId: TaskId; nodeId: NodeId; attemptId: AttemptId },
+export function validateDriverStepIntake(
+  input: unknown,
 ): ValidationResult<DriverStepResult> {
   const data = record(input, "phase", "summary", "artifactRefs", "tokenUsage", "guidanceApplied");
   if (!data) return failure("Invalid driver step");
   const { phase, summary, guidanceApplied } = data;
   if ((phase !== "progress" && phase !== "done" && phase !== "blocked" && phase !== "failed")
       || !clean(summary) || typeof guidanceApplied !== "boolean") return failure("Invalid driver step fields");
+  const refs = validatedStrings(data.artifactRefs);
+  if (!refs || refs.length > 256 || refs.some(ref => ref.length > 4096)) return failure("Invalid artifact list");
+  const usage = validateWorkerTokenUsage(data.tokenUsage);
+  if (!usage.ok) return usage;
+  return success<DriverStepResult>({ phase, summary, guidanceApplied, artifactRefs: refs as readonly ArtifactUri[], tokenUsage: usage.value });
+}
+
+export function validateDriverStepResult(
+  input: unknown, scope: { taskId: TaskId; nodeId: NodeId; attemptId: AttemptId },
+): ValidationResult<DriverStepResult> {
+  const step = validateDriverStepIntake(input);
+  if (!step.ok) return step;
   const s = record(scope, "taskId", "nodeId", "attemptId", "runEpoch");
   if (!s || typeof s.taskId !== "string" || typeof s.nodeId !== "string" || typeof s.attemptId !== "string") {
     return failure("Invalid artifact scope");
   }
-  const refs = validateAttemptScopedArtifactRefs(data.artifactRefs, s.taskId, s.nodeId, s.attemptId);
-  if (!refs.ok) return refs;
-  const usage = validateWorkerTokenUsage(data.tokenUsage);
-  if (!usage.ok) return usage;
-  return success<DriverStepResult>({ phase, summary, guidanceApplied, artifactRefs: refs.value, tokenUsage: usage.value });
+  const refs = validateAttemptScopedArtifactRefs(step.value.artifactRefs, s.taskId, s.nodeId, s.attemptId);
+  return refs.ok ? step : refs;
 }

@@ -55,8 +55,32 @@ function isApproval(v: unknown): v is ApprovalItem {
     && Number.isFinite(v.createdAt) && (v.decidedAt === undefined || Number.isFinite(v.decidedAt));
 }
 
+const receiptId = /^wr1\.([a-f0-9]{32})\.([1-9]\d{0,15})\.([1-9]\d{0,15})$/;
+function isReceipt(v: unknown): v is Extract<MvpEvent, { type: "receipt.ready" }> {
+  if (!isRecord(v) || v.type !== "receipt.ready" || !isPathId(v.eventId) || !isPathId(v.taskId)
+      || !isId(v.sessionId) || !isId(v.attemptId) || !isString(v.report) || !v.report.trim()
+      || (v.engine !== undefined && !oneOf(v.engine, "codex", "agy", "pi"))
+      || !Number.isSafeInteger(v.timestamp) || Number(v.timestamp) < 0 || !isRecord(v.tokenUsage) || !Array.isArray(v.artifactRefs)) return false;
+  const match = receiptId.exec(v.eventId);
+  const usage = v.tokenUsage;
+  const scope = "/" + v.taskId + "/attempts/" + v.attemptId + "/";
+  const portable = (part: string) => !!part && !/[\x00-\x1f<>:"\\|?*#]|%[0-9a-f]{2}|[. ]$/i.test(part)
+    && !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(part);
+  return !!match && match[1] === v.attemptId && match.slice(2).every(n => Number.isSafeInteger(Number(n)))
+    && oneOf(v.phase, "progress", "done", "blocked", "failed")
+    && oneOf(v.outcome, "settled", "progress", "continue_card_inbox", "invalid", "stale")
+    && (!oneOf(v.outcome, "invalid", "stale") || !v.artifactRefs.length)
+    && v.artifactRefs.every(ref => isString(ref) && /^artifact:\/\/[\w.-]+\//.test(ref)
+      && ref.slice(ref.indexOf("/", 11)).startsWith(scope)
+      && ref.slice(11).split("/").every(portable))
+    && (usage.costUsd === undefined || (typeof usage.costUsd === "number" && Number.isFinite(usage.costUsd) && usage.costUsd >= 0))
+    && [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens].every(n =>
+      n === null || (typeof n === "number" && Number.isSafeInteger(n) && n >= 0));
+}
+
 function isWorkspaceSnapshot(v: unknown): v is WorkspaceSnapshot {
-  return isRecord(v) && Array.isArray(v.messages) && v.messages.every(isMessage)
+  return isRecord(v) && (v.receipts === undefined || (Array.isArray(v.receipts) && v.receipts.every(isReceipt)
+    && unique(v.receipts.map(r => r.eventId)))) && Array.isArray(v.messages) && v.messages.every(isMessage)
     && Array.isArray(v.tasks) && v.tasks.every(isTask)
     && Array.isArray(v.approvals) && v.approvals.every(isApproval)
     && unique(v.messages.map(m => m.messageId)) && unique(v.tasks.map(t => t.taskId))
@@ -72,6 +96,7 @@ function isChatResponse(v: unknown): v is ChatResponse {
 function isMvpEvent(v: unknown): v is MvpEvent {
   if (!isRecord(v) || !Number.isFinite(v.timestamp)) return false;
   switch (v.type) {
+    case "receipt.ready": return isReceipt(v);
     case "chat.delta":
       return isId(v.turnId) && isString(v.delta);
     case "chat.settled":
@@ -124,6 +149,10 @@ export function createHttpMvpClient(options: {
   }
 
   return {
+    async ackReceipt(id) {
+      if (!receiptId.test(id)) throw new Error("无效的回执编号");
+      await request("POST", "/v1/receipts/" + encodeId(id) + "/ack");
+    },
     async getWorkspace() {
       const result = await request("GET", "/v1/workspace");
       if (!isWorkspaceSnapshot(result)) throw new Error("工作区响应格式无效");
@@ -159,7 +188,7 @@ export function createHttpMvpClient(options: {
       const Source = options.EventSourceImpl ?? globalThis.EventSource;
       const source = new Source(url);
       const seen = new Set<string>();
-      const types = ["message", "chat.delta", "chat.settled", "task.updated", "approval.requested", "approval.resolved"];
+      const types = ["message", "receipt.ready", "chat.delta", "chat.settled", "task.updated", "approval.requested", "approval.resolved"];
       const online = () => onConn("online");
       const offline = () => onConn("offline");
 

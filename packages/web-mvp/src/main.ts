@@ -242,7 +242,7 @@ app.addEventListener("click", event => {
       render();
       field("steerDraft")?.focus();
       return;
-    case "submitSteer": case "submitReassign": case "stop": case "archive": case "approve": case "reject":
+    case "ackReceipt": case "submitSteer": case "submitReassign": case "stop": case "archive": case "approve": case "reject":
       void act(action, id);
       return;
     case "advance":

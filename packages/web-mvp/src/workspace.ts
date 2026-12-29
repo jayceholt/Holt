@@ -71,6 +71,7 @@ export function createWorkspace(client: MvpClient, live: boolean, view: View) {
   }
 
   const streams = new Map<string, string>();
+  const acknowledged = new Set<string>();
   const settled = new Set<string>();
   let pending: MvpEvent[] | null = null;
 
@@ -81,6 +82,10 @@ export function createWorkspace(client: MvpClient, live: boolean, view: View) {
     }
     const { tasks, messages, approvals } = state.snapshot;
     switch (event.type) {
+      case "receipt.ready":
+        if (acknowledged.has(event.eventId)) return;
+        upsert(state.snapshot.receipts ??= [], event, "eventId");
+        break;
       case "chat.delta":
         if (settled.has(event.turnId)) return;
         streams.set(event.turnId, (streams.get(event.turnId) ?? "") + event.delta);
@@ -137,6 +142,7 @@ export function createWorkspace(client: MvpClient, live: boolean, view: View) {
           const old = approvals.get(item.approvalId);
           return old && old.status !== "pending" && item.status === "pending" ? old : item;
         });
+        if (snapshot.receipts) snapshot.receipts = snapshot.receipts.filter(r => !acknowledged.has(r.eventId));
         state.snapshot = snapshot;
         streams.clear();
         state.streamingText = "";
@@ -206,6 +212,13 @@ export function createWorkspace(client: MvpClient, live: boolean, view: View) {
 
   async function act(action: string, id: string) {
     if (state.busy || state.syncing) return;
+    if (action === "ackReceipt" && state.snapshot.receipts?.some(r => r.eventId === id)) {
+      return perform(async () => {
+        await client.ackReceipt(id);
+        acknowledged.add(id);
+        state.snapshot.receipts = state.snapshot.receipts?.filter(r => r.eventId !== id);
+      }, "已确认收到汇报");
+    }
     if (action === "approve" || action === "reject") {
       const item = approval(id);
       if (!item || !canDecide(state.snapshot, item)) return;

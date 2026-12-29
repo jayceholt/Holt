@@ -1,6 +1,7 @@
+import { SqliteMailboxStore } from "./mailbox-store.js";
 import { invalidateInTx } from "./approval-store.js";
 import { createHash, randomBytes } from "node:crypto";
-import { types } from "node:util";
+import { isDeepStrictEqual, types } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_COORDINATOR_POLICY, validateRunFence, type ApprovalGateDecision, type ApprovalGateRequest,
@@ -290,9 +291,16 @@ export class SqliteAttemptStore {
   }
 
   enqueueMailboxOnce(event: MailboxEnqueueInput): void {
-    this.db.prepare(`INSERT OR IGNORE INTO mailbox_events
+    const inserted = this.db.prepare(`INSERT OR IGNORE INTO mailbox_events
       (event_id,direction,task_id,node_id,payload_json,consumed,created_at) VALUES (?,?,?,?,?,0,?)`)
       .run(event.eventId, event.direction, event.taskId, event.nodeId, JSON.stringify(event.payload), event.createdAt);
+    if (inserted.changes === 1) return;
+    const existing = new SqliteMailboxStore(this.db).get(event.eventId);
+    if (!existing || existing.consumed || existing.direction !== event.direction ||
+        existing.taskId !== event.taskId || existing.nodeId !== event.nodeId ||
+        !isDeepStrictEqual(existing.payload, JSON.parse(JSON.stringify(event.payload)))) {
+      throw new CoordinatorCommandError("storage_conflict", "Conflicting mailbox event");
+    }
   }
 
   emitStop(fence: RunFence, createdAt: TimestampMs): void {
@@ -609,7 +617,11 @@ export class SqliteAttemptStore {
     const refs = JSON.stringify(receipt.artifactRefs);
     if (!this.db.prepare(`UPDATE task_attempt_schedules SET status=?,slot_phase='draining',
       lease_until=NULL,hot_until=NULL,summary=?,artifact_refs_json=?,updated_at=max(updated_at,?)
-      WHERE ${predicate} RETURNING attempt_id`).get(status, receipt.summary, refs, nowMs, ...args)) return stale;
+      WHERE ${predicate} RETURNING attempt_id`).get(status, receipt.summary, refs, nowMs, ...args)) {
+      // The predicate already matched in this write transaction. A suppressed
+      // update is a storage fault and must not finalize a durable receipt.
+      throw new CoordinatorCommandError("storage_conflict", "Attempt settlement update missed");
+    }
     function requireTransition(changes: number | bigint) {
       if (changes !== 1) throw new CoordinatorCommandError("storage_conflict", "Expected one settlement update");
     }

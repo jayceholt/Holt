@@ -5,7 +5,8 @@ import test from "node:test";
 import { Script } from "node:vm";
 
 test("published HTML authorizes the exact script bytes and bundles every runtime dependency", async () => {
-  const html = await readFile(new URL("../../../docs/holt-mvp.html", import.meta.url), "utf8");
+  await import(new URL("../build.mjs", import.meta.url).href);
+  const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
   assert.equal(scripts.length, 1);
   const script = scripts[0]![1]!;
