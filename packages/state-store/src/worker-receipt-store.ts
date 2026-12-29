@@ -155,6 +155,22 @@ export class SqliteWorkerReceiptStore {
     return e;
   }
 
+  private readonly applyingClaimWhere = `card_seq=? AND card_id=? AND attempt_id=? AND claim_epoch=?
+    AND status='claimed' AND applying_at IS NOT NULL`;
+
+  hasSettleableReceiptInTx(attemptId: string, runEpoch: number, now: number) {
+    const row = this.db.prepare(`SELECT r.event_id FROM worker_receipts r
+      JOIN task_attempt_schedules a USING(attempt_id,run_epoch,turn_no)
+      WHERE r.attempt_id=? AND r.run_epoch=? AND r.outcome='received'`).get(attemptId, runEpoch);
+    if (!row) return false;
+    const receipt = this.get(String(row.event_id))!;
+    const { fence, engine, turnNo, appliedClaim } = this.readEnvelope(receipt, this.mailbox(receipt.eventId));
+    if (appliedClaim && !this.db.prepare(`SELECT 1 FROM main.card_inbox WHERE ${this.applyingClaimWhere}`)
+      .get(appliedClaim.cardSeq, appliedClaim.cardId, attemptId, appliedClaim.claimEpoch)) return false;
+    const run = this.runs.get(attemptId, runEpoch);
+    return !!run && this.runs.isRunFenceActiveInTx({ fence, turnNo, approvalRunFence: run.gateFence }, engine, now);
+  }
+
   persistReceipt(envelope: WorkerReceiptEnvelope, now: Clock): PersistReceiptResult {
     const checked = validateWorkerReceiptEnvelope(envelope);
     if (!checked.ok) throw new TypeError(checked.errors.join(", "));
@@ -220,8 +236,7 @@ export class SqliteWorkerReceiptStore {
       if (appliedClaim) {
         const { cardSeq, cardId, claimEpoch } = appliedClaim;
         const acted = this.db.prepare(`UPDATE main.card_inbox SET status='acted',receipt_id=?,updated_at=max(updated_at,?)
-          WHERE card_seq=? AND card_id=? AND attempt_id=? AND claim_epoch=? AND status='claimed'
-          AND applying_at IS NOT NULL RETURNING card_seq`).get(eventId, now, cardSeq, cardId, attemptId, claimEpoch);
+          WHERE ${this.applyingClaimWhere} RETURNING card_seq`).get(eventId, now, cardSeq, cardId, attemptId, claimEpoch);
         if (!acted) throw new WorkerReceiptSettlementError("Applying claim no longer matches");
       }
       const appliedThrough = this.db.prepare(`SELECT coalesce(max(card_seq),0) n FROM main.card_inbox

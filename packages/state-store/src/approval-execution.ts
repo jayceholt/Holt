@@ -8,7 +8,27 @@ import type {
 import { clean, invalidateInTx, objectJson, readObject, readProposal, timestamp } from "./approval-store.js";
 import { inImmediateTx, registerDbOwner } from "./transaction.js";
 
+import { DEFAULT_COORDINATOR_POLICY } from "@holt/contracts";
+import { SqliteWorkerRunStore } from "./worker-run-store.js";
+import { SqliteAttemptStore } from "./attempt-store.js";
+import { closeManagedAttempt, hasLegacyApproval, isManagedTask, parkRun, publishApprovalChange } from "./managed-approval.js";
+
 export const DEFAULT_HOT_GRACE_MS = 60_000;
+
+function heldRun(db: DatabaseSync, taskId: string, attemptId: string, gate: string, status: string) {
+  return db.prepare(`SELECT a.turn_no,a.node_id,a.run_epoch,a.lease_until,a.hot_until FROM task_attempt_schedules a
+    JOIN task_card_schedules c ON c.task_id=a.task_id AND c.current_attempt_id=a.attempt_id
+    JOIN worker_runs r ON r.attempt_id=a.attempt_id AND r.run_epoch=a.run_epoch
+    JOIN task_ledger t ON t.task_id=a.task_id AND t.active_attempt_id=a.attempt_id
+    WHERE a.task_id=? AND a.attempt_id=? AND a.status=? AND a.slot_phase='held'
+      AND t.status=a.status AND t.run_fence=r.gate_fence AND r.gate_fence=? AND r.stop_reason IS NULL`)
+    .get(taskId, attemptId, status, gate);
+}
+
+const hotDeadline = `CASE WHEN ? THEN
+  (SELECT hot_until FROM task_attempt_schedules WHERE attempt_id=a.attempt_id)
+  ELSE a.requested_at + ? END`;
+
 const lostClaim = Symbol("lost claim");
 
 const inputErrors = new WeakSet<object>();
@@ -58,6 +78,8 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
     return storage(operation, () => inImmediateTx<T>(this.db, run));
   }
 
+  isManagedTask(taskId: TaskId) { return isManagedTask(this.db, taskId); }
+
   getRunBinding(taskId: TaskId) {
     const params = [clean(taskId)] as const;
     return storage("getRunBinding", () => {
@@ -74,6 +96,7 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
     return this.transaction("bindRunFence", () => this.db.prepare(`
       UPDATE task_ledger SET active_attempt_id = ?, run_fence = ?, updated_at = MAX(updated_at, ?)
       WHERE task_id = ? AND status IN ('queued','running','waiting_approval')
+        AND NOT EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id=task_ledger.task_id)
     `).run(...params).changes === 1);
   }
 
@@ -83,6 +106,7 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
     return this.transaction("rotateRunFence", () => this.db.prepare(`
       UPDATE task_ledger SET run_fence = ?, updated_at = MAX(updated_at, ?)
       WHERE task_id = ? AND active_attempt_id = ? AND run_fence IS ?
+        AND NOT EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id=task_ledger.task_id)
         AND status IN ('queued','running','waiting_approval')
     `).run(...params).changes === 1);
   }
@@ -91,16 +115,35 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
     const params = [clean(taskId), clean(attemptId), clean(expectedFence, 36), clean(approvalId, 36)] as const;
     return this.transaction("releaseHotGrace", () => {
       const ms = sampleTimestamp(now);
-      return Boolean(this.db.prepare(`
+      const managed = isManagedTask(this.db, taskId);
+      const run = managed && heldRun(this.db, taskId, attemptId, expectedFence, "waiting_approval");
+      if (managed && !run) return false;
+      const leaseExpiredFirst = run && run.lease_until !== null && Number(run.lease_until) <= ms &&
+        (run.hot_until === null || Number(run.lease_until) < Number(run.hot_until));
+      if (run && !leaseExpiredFirst && run.hot_until === null) return false;
+      const released = Boolean(this.db.prepare(`
         UPDATE task_ledger AS t SET run_fence = NULL, updated_at = MAX(updated_at, ?)
         WHERE t.task_id = ? AND t.active_attempt_id = ? AND t.status = 'waiting_approval'
           AND t.run_fence = ? AND EXISTS (
             SELECT 1 FROM approval_requests AS a WHERE a.approval_id = ?
               AND a.task_id = t.task_id AND a.attempt_id = t.active_attempt_id
-              AND a.phase IN ('pending','ready') AND (? >= a.requested_at + ? OR ? = 1)
+              AND a.phase IN ('pending','ready') AND (? >= ${hotDeadline} OR ? = 1)
           ) RETURNING task_id
-      `).get(ms, ...params, ms, this.hotGraceMs,
-        Number(sessionLost === true)));
+      `).get(ms, ...params, ms, Number(managed), this.hotGraceMs,
+        Number(leaseExpiredFirst || sessionLost === true)));
+      if (released && run) {
+        const fence = { taskId, attemptId, nodeId: String(run.node_id), runEpoch: Number(run.run_epoch) };
+        if (leaseExpiredFirst || sessionLost) {
+          if (!new SqliteWorkerRunStore(this.db).markStoppedInTx({ ...fence, nowMs: ms, stopReason: leaseExpiredFirst ? "lease_expired" : "session_lost" })) {
+            throw new Error("Lease expiry conflict");
+          }
+        } else parkRun(this.db, fence, approvalId, ms);
+        if (this.db.prepare(`UPDATE task_attempt_schedules SET slot_phase='draining',lease_until=NULL,
+          hot_until=NULL,updated_at=max(updated_at,?) WHERE attempt_id=? AND slot_phase='held'`)
+          .run(ms, attemptId).changes !== 1) throw new Error("Approval drain conflict");
+        new SqliteAttemptStore(this.db).emitStop(fence, ms);
+      }
+      return released && !leaseExpiredFirst;
     });
   }
 
@@ -108,6 +151,14 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
     const params = [clean(taskId), clean(attemptId), clean(approvalId, 36)] as const;
     return this.transaction<EnqueueColdResumeResult>("enqueueColdResume", () => {
       const ms = sampleTimestamp(now);
+      const managed = isManagedTask(this.db, taskId);
+      const schedule = managed && this.db.prepare(`SELECT a.status FROM task_attempt_schedules a
+        JOIN task_card_schedules c ON c.task_id=a.task_id AND c.current_attempt_id=a.attempt_id
+        JOIN task_ledger t ON t.task_id=a.task_id AND t.status=a.status
+        JOIN worker_runs r ON r.attempt_id=a.attempt_id AND r.run_epoch=a.run_epoch
+        WHERE a.task_id=? AND a.attempt_id=? AND a.slot_phase='free'
+          AND r.stop_reason='approval_park' AND r.parked_approval_id=?`).get(...params);
+      if (managed && !schedule) return { kind: "skipped" };
       const row = this.db.prepare(`
         UPDATE task_ledger AS t SET status = 'queued', updated_at = MAX(updated_at, ?)
         WHERE t.task_id = ? AND t.active_attempt_id = ? AND t.status = 'waiting_approval'
@@ -122,6 +173,18 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
           AND t.run_fence IS NULL AND a.approval_id = ? AND a.phase = 'ready'
       `).get(taskId, attemptId, approvalId);
       if (!row) return { kind: "skipped" };
+      if (schedule) {
+        this.db.prepare("INSERT OR IGNORE INTO task_queue(attempt_id,priority,enqueued_at) VALUES (?,1,?)")
+          .run(attemptId, ms);
+        if (schedule.status === "waiting_approval") {
+          if (this.db.prepare(`UPDATE task_attempt_schedules SET status='queued',updated_at=max(updated_at,?)
+            WHERE attempt_id=? AND status='waiting_approval' AND slot_phase='free'`).run(ms, attemptId).changes !== 1) {
+            throw new Error("Approval queue conflict");
+          }
+          new SqliteAttemptStore(this.db).recomputeQueuePositions(ms, DEFAULT_COORDINATOR_POLICY.queueAgingMs, new Set([taskId]));
+          publishApprovalChange(this.db, taskId, ms);
+        }
+      }
       return { kind: "queued", intent: Object.freeze({
         eventId: `approval-resume:${approvalId}`, kind: "approval_resolved", taskId, attemptId,
         approvalId, priority: "fast", createdAt: row.updated_at as number,
@@ -139,16 +202,29 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
     try {
       return this.transaction<ClaimApprovedExecutionResult>("claimApprovedExecution", () => {
         const ms = sampleTimestamp(now);
-        const task = this.db.prepare(`
+        const managed = isManagedTask(this.db, taskId);
+        if (hasLegacyApproval(this.db, attemptId)) return { ok: false, reason: "stale_or_ineligible" };
+        if (managed) {
+          const b = input.binding;
+          const run = heldRun(this.db, taskId, attemptId, nextFence, path === "hot" ? "waiting_approval" : "running");
+          if (!run || !b || b.approvalRunFence !== nextFence || b.fence.taskId !== taskId ||
+              b.fence.attemptId !== attemptId || b.fence.nodeId !== run.node_id || b.fence.runEpoch !== run.run_epoch ||
+              b.turnNo !== run.turn_no || Number(run.lease_until) <= ms || (path === "cold" && !this.db.prepare(`SELECT 1 FROM worker_runs
+            WHERE attempt_id=? AND run_epoch=? AND stop_reason='approval_park' AND parked_approval_id=?`)
+            .get(attemptId, Number(run.run_epoch) - 1, approvalId))) {
+            return { ok: false, reason: "stale_or_ineligible" };
+          }
+        }
+        const task = (managed && path === "cold") || this.db.prepare(`
           UPDATE task_ledger AS t SET status = 'running', run_fence = ?, updated_at = MAX(updated_at, ?)
           WHERE t.task_id = ? AND t.active_attempt_id = ? AND EXISTS (
             SELECT 1 FROM approval_requests AS a WHERE a.approval_id = ?
               AND a.task_id = t.task_id AND a.attempt_id = t.active_attempt_id AND a.phase = 'ready'
               AND ((? = 'hot' AND t.status = 'waiting_approval' AND t.run_fence = ?
-                    AND ? < a.requested_at + ?)
+                    AND ? < ${hotDeadline})
                 OR (? = 'cold' AND t.status = 'queued' AND t.run_fence IS NULL))
           ) RETURNING task_id
-        `).get(nextFence, ms, taskId, attemptId, approvalId, path, nextFence, ms, this.hotGraceMs, path);
+        `).get(nextFence, ms, taskId, attemptId, approvalId, path, nextFence, ms, Number(managed), this.hotGraceMs, path);
         if (!task) return { ok: false, reason: "stale_or_ineligible" };
         const row = this.db.prepare(`
           UPDATE approval_requests
@@ -162,6 +238,12 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
         `).get(approvalId, taskId, attemptId);
         // Escape the transaction before reporting a lost second update.
         if (!row) throw lostClaim;
+        if (managed && path === "hot") {
+          if (this.db.prepare(`UPDATE task_attempt_schedules SET status='running',hot_until=NULL,
+            updated_at=max(updated_at,?) WHERE attempt_id=? AND status='waiting_approval'`)
+            .run(ms, attemptId).changes !== 1) throw lostClaim;
+          publishApprovalChange(this.db, taskId, ms);
+        }
         const { outcome, phase } = row;
         if ((outcome !== "approve" && outcome !== "edit_args" && outcome !== "reject" && outcome !== "downgrade")
             || (phase !== "started" && phase !== "done")) throw new Error("Invalid approval claim");
@@ -182,7 +264,11 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
     const json = objectJson(input.result);
     const params = [clean(approvalId, 36), clean(taskId), clean(attemptId), clean(runFence, 36)] as const;
     return this.transaction("completeApprovedExecution", () => {
-      sampleTimestamp(now);
+      const ms = sampleTimestamp(now);
+      if (isManagedTask(this.db, taskId)) {
+        const run = heldRun(this.db, taskId, attemptId, runFence, "running");
+        if (!run || Number(run.lease_until) <= ms) return false;
+      }
       return Boolean(this.db.prepare(`
         UPDATE approval_requests SET phase = 'done', result_json = ?
         WHERE approval_id = ? AND task_id = ? AND attempt_id = ? AND phase = 'started'
@@ -202,11 +288,15 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
         WHERE approval_id = ? AND task_id = ? AND attempt_id = ? AND phase = 'started' RETURNING approval_id
       `).get(...params);
       if (!row) return false;
-      this.db.prepare(`
+      const failed = this.db.prepare(`
         UPDATE task_ledger SET status = 'failed', run_fence = NULL, updated_at = MAX(updated_at, ?),
           summary = '审批执行期间进程异常，外部副作用状态未知，请人工核对'
         WHERE task_id = ? AND active_attempt_id = ? AND status IN ('queued','running','waiting_approval')
       `).run(ms, taskId, attemptId);
+      if (isManagedTask(this.db, taskId)) {
+        if (failed.changes !== 1) throw new Error("Uncertain ledger conflict");
+        closeManagedAttempt(this.db, taskId, attemptId, ms, "failed");
+      }
       return true;
     });
   }
@@ -230,6 +320,7 @@ export class SqliteApprovalExecutionStore implements ApprovalExecutionStore {
       `).get(ms, ...params);
       if (!row) return false;
       invalidateInTx(this.db, taskId, attemptId, ms);
+      if (isManagedTask(this.db, taskId)) closeManagedAttempt(this.db, taskId, attemptId, ms, "cancelled");
       return true;
     });
   }

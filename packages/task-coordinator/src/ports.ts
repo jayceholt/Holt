@@ -88,7 +88,7 @@ export interface SchedulerStorePort {
   readonly scheduling: {
     heartbeatAttempt(fence: RunFence, now: Time, leaseMs?: number): HeartbeatResult;
     sweepExpiredLeasesAndHot(now: Time): readonly SweptAttempt[];
-    markDrainingForSessionLost(fence: RunFence, now: Time): boolean;
+    markDrainingForSessionLost(fence: RunFence, now: Time, stopReason?: "session_lost" | "protocol_fault"): boolean;
     confirmStopped(fence: RunFence, now: Time, opts?: RecoveryOptions & {
       recoveryStatus?: "queued" | "failed";
     }): ConfirmStoppedResult;
@@ -142,9 +142,11 @@ export interface RequestApprovalInput {
 
 export type HeartbeatResult = { ok: true; leaseUntil: TimestampMs } | { ok: false; reason: "stale_or_expired" };
 export type SweptAttempt = RunFence & { readonly status: AttemptStatus };
+export type WorkerRecoveryMode = "resume_approval" | "replace_attempt" | "fail_uncertain" | "finish_terminal";
 export type ConfirmStoppedResult =
   | { readonly ok: true; readonly taskId: TaskId; readonly attemptId: AttemptId;
-      readonly status: AttemptStatus; readonly requeued: boolean }
+      readonly status: AttemptStatus; readonly requeued: boolean;
+      readonly recoveryMode?: WorkerRecoveryMode; readonly replacementAttemptId?: AttemptId }
   | { readonly ok: false; readonly reason: "stale_or_not_draining" };
 export interface StartupRepairResult {
   readonly starting: readonly RunFence[];

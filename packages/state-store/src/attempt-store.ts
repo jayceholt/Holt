@@ -1,3 +1,4 @@
+import { invalidateInTx } from "./approval-store.js";
 import { createHash, randomBytes } from "node:crypto";
 import { types } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
@@ -85,7 +86,8 @@ export class SqliteCoordinatorCardInboxTx implements CoordinatorCardInboxTx {
     this.revokeAttemptClaims(fence);
   }
 
-  revokeAttemptClaims(fence: Pick<RunFence, "taskId" | "attemptId">): void {
+  revokeAttemptClaims(fence: Pick<RunFence, "taskId" | "attemptId">, preserveParked?: { runEpoch?: number }): void {
+    const epoch = preserveParked?.runEpoch ?? null;
     // Re-queue unstarted claims so replacement attempts can process them.
     this.db.prepare(`UPDATE card_inbox SET status='queued',attempt_id=NULL,claim_epoch=0,lease_until=NULL,
       updated_at=max(updated_at,(SELECT updated_at FROM task_attempt_schedules WHERE attempt_id=?))
@@ -95,8 +97,11 @@ export class SqliteCoordinatorCardInboxTx implements CoordinatorCardInboxTx {
     this.db.prepare(`UPDATE card_inbox SET status='withdrawn',withdraw_reason='abandoned',
       lease_until=NULL,applying_at=NULL,
       updated_at=max(updated_at,(SELECT updated_at FROM task_attempt_schedules WHERE attempt_id=?))
-      WHERE card_id=? AND attempt_id=? AND status='claimed' AND applying_at IS NOT NULL`)
-      .run(fence.attemptId, fence.taskId, fence.attemptId);
+      WHERE card_id=? AND attempt_id=? AND status='claimed' AND applying_at IS NOT NULL
+        AND (?=0 OR NOT EXISTS (SELECT 1 FROM worker_runs r WHERE r.attempt_id=card_inbox.attempt_id
+          AND r.stop_reason='approval_park' AND (? IS NULL OR r.run_epoch=?) AND r.parked_card_seq=card_inbox.card_seq
+          AND r.parked_claim_epoch=card_inbox.claim_epoch))`)
+      .run(fence.attemptId, fence.taskId, fence.attemptId, Number(!!preserveParked), epoch, epoch);
   }
 
   canSettle(fence: RunFence, _turnNo: number, appliedThrough: number): boolean {
@@ -385,6 +390,7 @@ export class SqliteAttemptStore {
       if (expiresAt !== null && expiresAt <= now) {
         throw new CoordinatorCommandError("approval_expired", "Approval expiration must be in the future");
       }
+      if (this.legacyApprovalBlocked(attemptId)) return { kind: "rejected", reason: "stale_fence" };
       if (this.hasExecutingApproval(attemptId)) {
         throw new CoordinatorCommandError("unknown_external_action", "An approved action is already executing");
       }
@@ -406,6 +412,12 @@ export class SqliteAttemptStore {
     });
   }
 
+  private legacyApprovalBlocked(attemptId: AttemptId) {
+    return !!this.db.prepare(`SELECT 1 FROM worker_runs WHERE attempt_id=?
+      UNION ALL SELECT 1 FROM approval_requests WHERE attempt_id=? AND phase IN ('pending','ready','started')`)
+      .get(attemptId, attemptId);
+  }
+
   private hasExecutingApproval(attemptId: AttemptId) {
     return !!this.db.prepare("SELECT 1 FROM task_approval_bindings WHERE attempt_id=? AND state='executing' LIMIT 1")
       .get(attemptId);
@@ -424,6 +436,7 @@ export class SqliteAttemptStore {
       const binding = this.getApprovalBinding(approvalId);
       if (!binding) throw new CoordinatorCommandError("approval_not_found", "Approval binding not found");
       const { attemptId, requestedTurn, expiresAt } = binding;
+      if (this.legacyApprovalBlocked(attemptId)) throw new CoordinatorCommandError("approval_conflict", "Managed approval");
       const actionRef = decodeEditedActionRef(binding.actionRef)?.actionRef ?? binding.actionRef;
       const row = this.db.prepare(`SELECT a.*,c.current_attempt_id,t.revision FROM task_attempt_schedules a
         JOIN task_card_schedules c USING(task_id) JOIN task_cards t ON t.card_id=a.task_id WHERE a.attempt_id=?`)
@@ -530,6 +543,7 @@ export class SqliteAttemptStore {
     const { taskId, attemptId, nodeId, runEpoch } = fence;
     return immediate<BeginExecutingApprovalResult>(this.db, () => {
       const time = sample(now);
+      if (this.legacyApprovalBlocked(attemptId)) return { ok: false, reason: "not_ready_or_stale" };
       const row = this.db.prepare(`UPDATE task_approval_bindings SET state='executing'
         WHERE approval_id=? AND attempt_id=? AND state='ready' AND EXISTS (
           SELECT 1 FROM task_attempt_schedules a JOIN task_card_schedules c USING(task_id)
@@ -546,7 +560,8 @@ export class SqliteAttemptStore {
   }
 
   closeApproval(approvalId: string, attemptId: AttemptId): boolean {
-    return immediate(this.db, () => this.db.prepare(`UPDATE task_approval_bindings SET state='closed'
+    return immediate(this.db, () => !this.legacyApprovalBlocked(attemptId) &&
+      this.db.prepare(`UPDATE task_approval_bindings SET state='closed'
       WHERE approval_id=? AND attempt_id=? AND state='executing'`).run(approvalId, attemptId).changes === 1);
   }
 
@@ -608,6 +623,7 @@ export class SqliteAttemptStore {
     }
     this.db.prepare("UPDATE task_approval_bindings SET state='void' WHERE attempt_id=? AND state IN ('pending','ready')")
       .run(attemptId);
+    invalidateInTx(this.db, taskId, attemptId, nowMs);
     if (status === "failed") cardInbox.revokeClaims(fence);
     const revision = this.bumpRevision(taskId);
     this.emitStop(fence, nowMs);

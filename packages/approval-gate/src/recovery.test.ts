@@ -291,3 +291,16 @@ test("all production approval-gate sources respect dependency boundaries", () =>
       /node:sqlite|@holt\/(state-store|bootstrap|task-coordinator)|\bmemory\.[jt]s/, file);
   }
 });
+
+test("live started and waiting attempts survive recovery without hiding dead workers", async t => {
+  const { options, started, approvals, pending, seed, executionStore, ready } = fixture(t);
+  const live = await started("live");
+  const dead = await started("dead");
+  await pending(seed("waiting"));
+  await ready("ready");
+  const report = await new ApprovalRecovery({ ...options, isAttemptLive: async id => id !== "dead" }).recoverOnStartup();
+  assert.equal(report.startedMarkedUncertain, 1);
+  assert.equal(approvals.get(live.approvalId)?.phase, "started");
+  assert.equal(approvals.get(dead.approvalId)?.phase, "uncertain");
+  for (const id of ["waiting", "ready"]) assert.equal(executionStore.getRunBinding(id)?.runFence, fence);
+});

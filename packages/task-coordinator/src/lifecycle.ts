@@ -56,9 +56,12 @@ export class CoordinatorLifecycle {
     return this.options.store.scheduling.sweepExpiredLeasesAndHot(this.now);
   }
 
-  confirmStopped(fence: RunFence, recoveryStatus?: "queued" | "failed") {
+  confirmStopped(fence: RunFence, options?: "queued" | "failed" | {
+    recoveryStatus?: "queued" | "failed";
+  }) {
     return this.options.store.scheduling.confirmStopped(fence, this.now, {
-      recoveryStatus, cardInbox: this.options.cardInbox, queueAgingMs: this.policy.queueAgingMs,
+      ...(typeof options === "string" ? { recoveryStatus: options } : options),
+      cardInbox: this.options.cardInbox, queueAgingMs: this.policy.queueAgingMs,
     });
   }
 
@@ -77,6 +80,7 @@ export class CoordinatorLifecycle {
     const broadcasts: MailboxEvent[] = [];
     const pending = [...mailbox.listPending("outbound")];
     for (const event of pending) {
+      if (event.eventId.startsWith("approval:")) continue;
       const { kind } = event.payload;
       if (kind === "task.updated" || kind === "approval.requested" || kind === "approval.resolved") {
         broadcasts.push(event);
