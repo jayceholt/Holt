@@ -12,7 +12,7 @@ import { getDbOwner, inImmediateTx as immediate, registerDbOwner } from "./trans
 import { parseJson } from "./sqlite.js";
 
 export type CoordinatorCommandErrorCode = "invalid_command" | "idempotency_conflict" | "stale_ingress_claim"
-  | "card_not_found" | "card_terminal" | "attempt_mismatch" | "unknown_external_action" | "stale_receipt"
+  | "storage_conflict" | "card_not_found" | "card_terminal" | "attempt_mismatch" | "unknown_external_action" | "stale_receipt"
   | "approval_not_found" | "approval_conflict" | "approval_expired" | "approval_denied" | "approval_requires_reapproval";
 
 export class CoordinatorCommandError extends Error {
@@ -555,7 +555,7 @@ export class SqliteAttemptStore {
     now: TimestampMs | (() => TimestampMs),
     cardInbox: CoordinatorCardInboxTx,
   ): CompletionReceiptResult {
-    const result = this.settle(input, now, cardInbox, true);
+    const result = immediate(this.db, () => this.settleInTx(input, sample(now), cardInbox, true));
     if (result.kind !== "settled") return result;
     const { status: _, ...completion } = result;
     return completion;
@@ -563,48 +563,55 @@ export class SqliteAttemptStore {
 
   applyAttemptReceipt(input: FencedAttemptReceipt, now: RequestApprovalInput["now"],
     cardInbox: CoordinatorCardInboxTx): AttemptReceiptResult {
-    return this.settle(input, now, cardInbox, false);
+    return immediate(this.db, () => this.settleInTx(input, sample(now), cardInbox, false));
   }
 
-  private settle(input: FencedAttemptReceipt, now: RequestApprovalInput["now"],
-    cardInbox: CoordinatorCardInboxTx, doneOnly: boolean): AttemptReceiptResult {
+  settleInTx(input: FencedAttemptReceipt, nowMs: TimestampMs,
+    cardInbox: CoordinatorCardInboxTx, doneOnly = false, allowWorkerRun = false): AttemptReceiptResult {
+    if (!this.db.isTransaction) throw new Error("Settlement requires a transaction");
+    valid(integer(nowMs));
     const checked = validateFencedAttemptReceipt(input);
     if (!checked.ok) throw new CoordinatorCommandError("invalid_command", checked.errors.join(", "));
     const { fence, turnNo, appliedThrough, receipt } = checked.value;
     const { taskId, attemptId, nodeId, runEpoch } = fence;
-    return immediate<AttemptReceiptResult>(this.db, () => {
-      if (doneOnly && receipt.status !== "done") {
-        throw new CoordinatorCommandError("invalid_command", "applyCompletionReceipt only handles done receipts");
-      }
-      if (receipt.status === "need_approval") {
-        throw new CoordinatorCommandError("invalid_command", "Use requestApproval for need_approval receipts");
-      }
-      const status = receipt.status === "done" ? "done" : "failed";
-      // Sample authoritative clock after acquiring the BEGIN IMMEDIATE write lock.
-      const nowMs = sample(now);
-      const predicate = `task_id=? AND attempt_id=? AND node_id=? AND engine=? AND run_epoch=? AND turn_no=?
-        AND status='running' AND slot_phase='held' AND lease_until>?
-        AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id=? AND current_attempt_id=?)`;
-      const args = [taskId, attemptId, nodeId, receipt.engine, runEpoch, turnNo, nowMs, taskId, attemptId];
-      const stale = { kind: "rejected", reason: "stale_fence" } as const;
-      if (!this.db.prepare("SELECT 1 FROM task_attempt_schedules WHERE " + predicate).get(...args)) return stale;
-      checkInboxOwner(this.db, cardInbox);
-      if (status === "done" && !cardInbox.canSettle(fence, turnNo, appliedThrough)) return { kind: "continue_card_inbox" };
-      const refs = JSON.stringify(receipt.artifactRefs);
-      if (!this.db.prepare(`UPDATE task_attempt_schedules SET status=?,slot_phase='draining',
-        lease_until=NULL,hot_until=NULL,summary=?,artifact_refs_json=?,updated_at=max(updated_at,?)
-        WHERE ${predicate} RETURNING attempt_id`).get(status, receipt.summary, refs, nowMs, ...args)) return stale;
-      this.db.prepare(`UPDATE task_attempts SET phase='closed',artifact_refs_json=?,updated_at=max(updated_at,?)
-        WHERE attempt_id=?`).run(refs, nowMs, attemptId);
-      this.db.prepare(`UPDATE task_ledger SET status=?,summary=?,artifact_refs_json=?,updated_at=max(updated_at,?)
-        WHERE task_id=?`).run(status, receipt.summary, refs, nowMs, taskId);
-      this.db.prepare("UPDATE task_approval_bindings SET state='void' WHERE attempt_id=? AND state IN ('pending','ready')")
-        .run(attemptId);
-      if (status === "failed") cardInbox.revokeClaims(fence);
-      const revision = this.bumpRevision(taskId);
-      this.emitStop(fence, nowMs);
-      this.emitTaskUpdated(taskId, nowMs);
-      return { kind: "settled", taskId, attemptId, revision, status };
-    });
+    if (doneOnly && receipt.status !== "done") {
+      throw new CoordinatorCommandError("invalid_command", "applyCompletionReceipt only handles done receipts");
+    }
+    if (receipt.status === "need_approval") {
+      throw new CoordinatorCommandError("invalid_command", "Use requestApproval for need_approval receipts");
+    }
+    const status = receipt.status === "done" ? "done" : "failed";
+    const predicate = `task_id=? AND attempt_id=? AND node_id=? AND engine=? AND run_epoch=? AND turn_no=?
+      AND status='running' AND slot_phase='held' AND lease_until>?
+      AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id=? AND current_attempt_id=?)
+      ${allowWorkerRun ? "" : "AND NOT EXISTS (SELECT 1 FROM main.worker_runs wr WHERE wr.attempt_id=?)"}`;
+    const args = [taskId, attemptId, nodeId, receipt.engine, runEpoch, turnNo, nowMs, taskId, attemptId];
+    if (!allowWorkerRun) args.push(attemptId);
+    const stale = { kind: "rejected", reason: "stale_fence" } as const;
+    if (!this.db.prepare("SELECT 1 FROM task_attempt_schedules WHERE " + predicate).get(...args)) return stale;
+    checkInboxOwner(this.db, cardInbox);
+    if (status === "done" && !cardInbox.canSettle(fence, turnNo, appliedThrough)) return { kind: "continue_card_inbox" };
+    const refs = JSON.stringify(receipt.artifactRefs);
+    if (!this.db.prepare(`UPDATE task_attempt_schedules SET status=?,slot_phase='draining',
+      lease_until=NULL,hot_until=NULL,summary=?,artifact_refs_json=?,updated_at=max(updated_at,?)
+      WHERE ${predicate} RETURNING attempt_id`).get(status, receipt.summary, refs, nowMs, ...args)) return stale;
+    function requireTransition(changes: number | bigint) {
+      if (changes !== 1) throw new CoordinatorCommandError("storage_conflict", "Expected one settlement update");
+    }
+    requireTransition(this.db.prepare(`UPDATE task_attempts SET phase='closed',artifact_refs_json=?,updated_at=max(updated_at,?)
+      WHERE attempt_id=?`).run(refs, nowMs, attemptId).changes);
+    requireTransition(this.db.prepare(`UPDATE task_ledger SET run_fence=NULL,status=?,summary=?,artifact_refs_json=?,updated_at=max(updated_at,?)
+      WHERE task_id=?`).run(status, receipt.summary, refs, nowMs, taskId).changes);
+    if (allowWorkerRun) {
+      requireTransition(this.db.prepare(`UPDATE worker_runs SET stop_reason='terminal',updated_at=max(updated_at,?)
+        WHERE attempt_id=? AND run_epoch=? AND stop_reason IS NULL`).run(nowMs, attemptId, runEpoch).changes);
+    }
+    this.db.prepare("UPDATE task_approval_bindings SET state='void' WHERE attempt_id=? AND state IN ('pending','ready')")
+      .run(attemptId);
+    if (status === "failed") cardInbox.revokeClaims(fence);
+    const revision = this.bumpRevision(taskId);
+    this.emitStop(fence, nowMs);
+    this.emitTaskUpdated(taskId, nowMs);
+    return { kind: "settled", taskId, attemptId, revision, status };
   }
 }
