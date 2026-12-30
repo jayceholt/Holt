@@ -284,3 +284,12 @@ test("non-index keys cannot fill attachment holes", () => {
   const shadowed = Object.defineProperty([{ kind: "file" as const, uri }], "toJSON", { value: undefined });
   assert.equal(direct(resolver().resolve(message("", {}, shadowed), scope)).cardId, "a");
 });
+
+test("canonical explicit card validates aliases before any indirect resolution", () => {
+  const r = resolver({ catalog: { ...catalog, listActive: forbidden }, anchors: { get: forbidden } });
+  assert.equal(direct(r.resolve(message("", { explicitCardId: "a", cardId: "a" }), scope), "explicit_card").cardId, "a");
+  for (const anchor of [{ explicitCardId: "a", cardId: "b" }, { explicitCardId: "a", explicitTaskId: "t" },
+    { explicitCardId: "a", explicitBroadcast: { taskIds: ["a", "b"] as const } }, { explicitCardId: "aux" }]) {
+    unavailable(r.resolve(message("", anchor), scope), "invalid_target");
+  }
+});

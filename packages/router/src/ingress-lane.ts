@@ -126,12 +126,15 @@ export function deriveIngressRoutingMeta(message: UnifiedIngressMessage): Ingres
       const conversation = segment(envelope, "conversationKey");
       sourceEventId = "prompt:" + channel + ":" + segment(envelope, "messageId");
       const anchor = plain(read(envelope, "anchor"));
-      const cardId = read(anchor, "cardId");
+      const legacy = read(anchor, "cardId");
+      const explicit = read(anchor, "explicitCardId");
+      if (legacy !== undefined && explicit !== undefined && legacy !== explicit) invalid();
+      const cardId = explicit === undefined ? legacy : explicit;
       const task = read(anchor, "explicitTaskId");
       const broadcast = read(anchor, "explicitBroadcast");
       if (cardId !== undefined) {
         if (task !== undefined || broadcast !== undefined || typeof cardId !== "string" || !isValidSegmentId(cardId)) invalid();
-        laneKey = "card:" + encodeLaneSegment(cardId, "cardId");
+        laneKey = "card:" + encodeLaneSegment(cardId, "explicitCardId");
         priority = "fast";
         break;
       }

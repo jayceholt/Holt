@@ -219,3 +219,4 @@ export type ExplicitBroadcastOutcome = {
   readonly sessionId: SessionId;
   readonly cardIds: readonly [CardId, CardId, ...CardId[]];
 };
+export type { IngressCompletionPort } from "./ingress-completion.js";

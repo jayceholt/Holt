@@ -1,3 +1,4 @@
+import type { IngressClaimContext } from "./ingress-completion.js";
 import type { IngressCardHandoffPort } from "@holt/contracts";
 import { types } from "node:util";
 import type { IngressInboxRecord, IngressInboxRecoveryResult, IngressInboxStore } from "@holt/contracts";
@@ -10,7 +11,7 @@ import { canonicalizeGuardName, runGuardPipeline } from "./guard-eval.js";
 import { IngressGuardRegistry } from "./guard-registry.js";
 import { RouterHandlerRegistry } from "./handler-registry.js";
 import {
-  IngressInboxDispatcher, type ProcessedResult, type IngressDispatcherState, type IngressEnqueueReceipt,
+  IngressInboxDispatcher, type IngressInboxDispatcherOptions, type ProcessedResult, type IngressDispatcherState, type IngressEnqueueReceipt,
 } from "./ingress-inbox-dispatcher.js";
 import { deriveIngressRoutingMeta, snapshotIngressMessage } from "./ingress-lane.js";
 import {
@@ -22,7 +23,8 @@ import {
 } from "./registry-brand.js";
 import type { AnyRouterCategoryHandler, IngressGuard, IngressGuardFn } from "./types.js";
 
-export interface BufferedRouterOrchestratorOptions<TResult = unknown> {
+export interface BufferedRouterOrchestratorOptions<TResult = unknown> extends
+  Pick<IngressInboxDispatcherOptions<TResult>, "completion" | "onCommitted" | "eventSink"> {
   readonly cardHandoff?: IngressCardHandoffPort;
   readonly store: IngressInboxStore;
   readonly guards?: IngressGuardRegistry | readonly (readonly [string, IngressGuard])[];
@@ -342,7 +344,7 @@ export class BufferedRouterOrchestrator<TResult = unknown> implements Downstream
     const optional: Omit<BufferedRouterOrchestratorOptions<TResult>, "store" | "guards" | "handlers"> =
       Object.create(null);
     for (const key of [
-      "cardHandoff", "now", "maxFastConcurrency", "maxNormalConcurrency", "maxAttempts", "recoveryOlderThanMs",
+      "completion", "onCommitted", "eventSink", "cardHandoff", "now", "maxFastConcurrency", "maxNormalConcurrency", "maxAttempts", "recoveryOlderThanMs",
       "recoverOnStart", "externalPollIntervalMs", "onProcessed", "onError",
     ] as const) {
       const value = readConfig(options, key);
@@ -353,7 +355,7 @@ export class BufferedRouterOrchestrator<TResult = unknown> implements Downstream
     this.#guards = resolveGuards(guards);
     this.#handlers = resolveHandlers(handlers);
     this.#dispatcher = new IngressInboxDispatcher<TResult>({
-      store, dispatch: (msg) => this.#dispatchPersisted(msg), ...optional,
+      store, dispatch: (msg, _record, context) => this.#dispatchPersisted(msg, context), ...optional,
     });
   }
 
@@ -455,7 +457,7 @@ export class BufferedRouterOrchestrator<TResult = unknown> implements Downstream
     });
   }
 
-  #dispatchPersisted(message: UnifiedIngressMessage): Promise<TResult> {
+  #dispatchPersisted(message: UnifiedIngressMessage, context: IngressClaimContext): Promise<TResult> {
     return new PROMISE_CTOR<TResult>((resolve, reject) => {
       const fail = () => reject(new RouterDispatchError(
         "HANDLER_FAILED", "Category handler execution failed",
@@ -472,7 +474,7 @@ export class BufferedRouterOrchestrator<TResult = unknown> implements Downstream
 
       let raw: unknown;
       try {
-        raw = REFLECT_APPLY(captured.handle, captured.receiver, [message]);
+        raw = REFLECT_APPLY(captured.handle, captured.receiver, [message, context]);
       } catch {
         fail();
         return;

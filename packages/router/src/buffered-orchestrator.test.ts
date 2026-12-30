@@ -1,4 +1,4 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -349,7 +349,7 @@ sqliteTest("in-flight stop (stopping state) closes admission before enqueue with
   handlerBlock.release();
   await stopping;
   assert.equal(router.getState(), "stopped");
-  assert.equal(store.ingressInbox.getBySeq(1)?.status, "done");
+  assert.equal(store.ingressInbox.getBySeq(1)?.status, "processing");
 });
 
 sqliteTest("pending receipt precedes handler completion and onProcessed", async ({ store, create, block, gate }) => {
