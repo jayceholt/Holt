@@ -1,4 +1,12 @@
 import type {
+  ApprovalResolutionV1, ArchiveCardRequest, CardId, CardInboxView, CardMessageId,
+  CardMessageRequest, CardView, ChatRequest, ControlPlaneEventV1, DecideApprovalRequest,
+  EventId, IngressAccepted, MailboxAck, NewAttemptRequest, PickRequest, PostedResult,
+  ReassignCardRequest, RerouteRequest, RerouteResult, StopCardRequest, WithdrawRequest,
+  WorkspaceSnapshotV1,
+} from "@holt/contracts";
+
+import type {
   ApprovalItem, ChatMessage, ChatResponse, MvpClient, MvpEvent, TaskCard, WorkspaceSnapshot,
 } from "./model.js";
 
@@ -222,4 +230,25 @@ export function createHttpMvpClient(options: {
       };
     },
   };
+}
+
+/** Reuse the same key when retrying a logical POST. */
+type Post<Body, Result, Id extends string> =
+  (id: Id, body: Body, idempotencyKey: string) => Promise<Result>;
+
+/** V1 transport boundary for the upcoming migration. */
+export interface ControlPlaneV1Client {
+  workspace(): Promise<WorkspaceSnapshotV1>;
+  events(lastEventId?: EventId): AsyncIterable<ControlPlaneEventV1>;
+  chat(body: ChatRequest, idempotencyKey: string): Promise<IngressAccepted>;
+  cardMessage: Post<CardMessageRequest, IngressAccepted, CardId>;
+  withdraw: Post<WithdrawRequest, CardInboxView, CardMessageId>;
+  reroute: Post<RerouteRequest, RerouteResult, CardMessageId>;
+  pick: Post<PickRequest, PostedResult, string>;
+  newAttempt: Post<NewAttemptRequest, CardView, CardId>;
+  stop: Post<StopCardRequest, CardView, CardId>;
+  reassign: Post<ReassignCardRequest, CardView, CardId>;
+  archive: Post<ArchiveCardRequest, CardView, CardId>;
+  decide: Post<DecideApprovalRequest, ApprovalResolutionV1, string>;
+  ack: Post<Record<string, never>, MailboxAck, string>;
 }
