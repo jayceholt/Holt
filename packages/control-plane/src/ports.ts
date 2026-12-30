@@ -1,3 +1,5 @@
+import type { EventDispatcher } from "./event-dispatcher.js";
+import type { SseOptions } from "./sse-writer.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { HoltStateStore } from "@holt/state-store";
 import type { ApprovalResolutionV1, ArchiveCardRequest, CardView, DecideApprovalRequest,
@@ -18,6 +20,7 @@ export interface CommandContext {
 type Command<T> = (ctx: CommandContext, request: T) => CardView;
 /** All command callbacks must synchronously use the supplied transaction, without committing it. */
 export interface ControlPlaneDomainPorts {
+  /** Both the domain and dispatcher must allow access when configured. */
   canAccessCard?(principal: Principal, cardId: string): boolean;
   isArchived?(cardId: string): boolean;
   stopRequested?(attemptId: string): boolean;
@@ -31,6 +34,8 @@ export interface ControlPlaneDomainPorts {
 export interface ControlPlaneOptions {
   store: HoltStateStore;
   auth: AuthPort;
+  dispatcher?: EventDispatcher;
+  sse?: SseOptions;
   host?: string;
   port?: number;
   allowedHosts?: readonly string[];

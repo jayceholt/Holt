@@ -1,7 +1,7 @@
 import { formatTurnId } from "@holt/contracts";
 import { createHash } from "node:crypto";
 import { types } from "node:util";
-import type { CardMessageId, CardMessageRequest, ChatRequest, CommandResult, PickRequest, InboundEnvelope,
+import type { ControlEventInput, CardMessageId, CardMessageRequest, ChatRequest, CommandResult, PickRequest, InboundEnvelope,
   IngressAccepted, PostedResult, RerouteResult } from "@holt/contracts";
 import { normalizeWebPrompt } from "@holt/ingress-adapter";
 import { deriveIngressRoutingMeta } from "@holt/router";
@@ -9,7 +9,8 @@ import { computeCommandRequestHash, inImmediateTx, SqliteCardRoutingTxBridge } f
 import { check, fail } from "./errors.js";
 import type { Command } from "./http-router.js";
 import type { CommandContext, ControlPlaneOptions, Principal } from "./ports.js";
-import { cardView, inboxView, report, scopeFor, visible } from "./workspace.js";
+import { EventBridge } from "./event-bridge.js";
+import { attemptView, cardView, inboxView, report, scopeFor, visible } from "./workspace.js";
 
 type SavedPick = { choiceId: string; posted: PostedResult };
 
@@ -99,7 +100,8 @@ function pick(options: ControlPlaneOptions, ctx: CommandContext, body: PickReque
   return { choiceId, posted };
 }
 
-function apply(options: ControlPlaneOptions, ctx: CommandContext, key: string, command: Command): CommandResult | SavedPick {
+function apply(options: ControlPlaneOptions, ctx: CommandContext, key: string, command: Command,
+  updates: ControlEventInput[]): CommandResult | SavedPick {
   const { store, principal, now, id } = ctx;
   const { domain } = options;
   const { op, body } = command;
@@ -111,8 +113,12 @@ function apply(options: ControlPlaneOptions, ctx: CommandContext, key: string, c
     case "pick": return pick(options, ctx, body);
     case "ack": {
       const event = store.mailbox.get(id) ?? fail("NOT_FOUND");
-      if (!report(event) || !visible(options, principal, event.taskId)) fail("FORBIDDEN");
-      if (!event.consumed && !store.mailbox.ack(id)) fail("VERSION_CONFLICT");
+      const view = report(event);
+      if (!view || !visible(options, principal, event.taskId)) fail("FORBIDDEN");
+      if (!event.consumed) {
+        if (!store.mailbox.ack(id)) fail("VERSION_CONFLICT");
+        updates.push({ type: "mailbox.report", data: { ...view, consumed: true } });
+      }
       return { mailboxId: id, consumed: true };
     }
     case "withdraw":
@@ -167,14 +173,43 @@ export function execute(options: ControlPlaneOptions, principal: Principal, rout
   let requestHash: string;
   try { requestHash = computeCommandRequestHash({ method: "POST", canonicalPath: route.canonicalPath, normalizedBody: command.body }); }
   catch { fail("INVALID_REQUEST"); }
+  const updates: ControlEventInput[] = [];
   const saved = inImmediateTx(store.db, () => {
     const now = Date.now();
     return store.controlCommands.executeInTx({
       actorId: principal.actorId, requestKey: key, requestHash, now,
-      apply: () => apply(options, { store, principal, now, id: route.id }, key, command),
+      apply: () => apply(options, { store, principal, now, id: route.id }, key, command, updates),
     });
   });
   const result = saved.response;
+  if (!saved.replayed && options.dispatcher) {
+    const bridge = new EventBridge(options.dispatcher, () => ({ principalId: principal.principalId }));
+    bridge.committed(() => {
+      if ("posted" in result) {
+        const { posted } = result;
+        const row = store.cardInbox.getVersioned(Number(posted.messageId))!;
+        const inboxSeq = row.record.ingressSeq;
+        const { revision, claimNo } = store.controlResults.getByInboxSeq(inboxSeq)!;
+        return [
+          { type: "route.receipt", data: { ...posted, inboxSeq, turnId: formatTurnId(inboxSeq), revision, claimNo } },
+          { type: "card.updated", data: cardView(options, posted.cardId) },
+          { type: "card.inbox.updated", data: inboxView(row) },
+        ];
+      }
+      if ("previous" in result) return [
+        { type: "card.inbox.updated", data: result.previous },
+        { type: "card.inbox.updated", data: result.replacement },
+      ];
+      if ("approvalId" in result) return [{ type: "approval.resolved", data: result }];
+      if ("currentAttemptId" in result) {
+        const attempt = attemptView(options, result);
+        return attempt ? [{ type: "card.updated", data: result }, { type: "attempt.updated", data: attempt }]
+          : [{ type: "card.updated", data: result }];
+      }
+      if ("inboxSeq" in result && "messageId" in result) return [{ type: "card.inbox.updated", data: result }];
+      return updates;
+    });
+  }
   if ("accepted" in result && !saved.replayed && options.scheduleDrain) {
     const drain = options.scheduleDrain;
     setImmediate(async () => {

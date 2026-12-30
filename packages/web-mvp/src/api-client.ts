@@ -1,3 +1,5 @@
+import { decodeEvents } from "./event-decoder.js";
+export * from "./event-stream.js";
 import type {
   ControlPlaneError, ApprovalResolutionV1, ArchiveCardRequest, CardId, CardInboxView, CardMessageId,
   CardMessageRequest, CardView, ChatRequest, ControlPlaneEventV1, DecideApprovalRequest,
@@ -238,8 +240,8 @@ type Post<Body, Result, Id extends string> =
 
 /** V1 transport boundary for the upcoming migration. */
 export interface ControlPlaneV1Client {
-  workspace(): Promise<WorkspaceSnapshotV1>;
-  events(lastEventId?: EventId): AsyncIterable<ControlPlaneEventV1>;
+  workspace(signal?: AbortSignal): Promise<WorkspaceSnapshotV1>;
+  events(lastEventId?: EventId, signal?: AbortSignal): AsyncIterable<ControlPlaneEventV1>;
   chat(body: ChatRequest, idempotencyKey?: string): Promise<IngressAccepted>;
   cardMessage: Post<CardMessageRequest, IngressAccepted, CardId>;
   withdraw: Post<WithdrawRequest, CardInboxView, CardMessageId>;
@@ -263,9 +265,9 @@ export class ControlPlaneHttpError extends Error {
 export class ControlPlaneV1HttpClient implements ControlPlaneV1Client {
   constructor(private readonly baseUrl: string, private readonly bearer: string) {}
 
-  private async request(path: string, headers: Record<string, string>, body?: string): Promise<Response> {
+  private async request(path: string, headers: Record<string, string>, body?: string, signal?: AbortSignal): Promise<Response> {
     const response = await fetch(this.baseUrl.replace(/\/$/, "") + "/v1/" + path, {
-      method: body === undefined ? "GET" : "POST", redirect: "error", credentials: "omit",
+      signal, cache: "no-store", method: body === undefined ? "GET" : "POST", redirect: "error", credentials: "omit",
       headers: { Authorization: "Bearer " + this.bearer,
         ...(body !== undefined && typeof location === "undefined" ? { Origin: new URL(this.baseUrl).origin } : {}), ...headers }, body,
     });
@@ -295,35 +297,19 @@ export class ControlPlaneV1HttpClient implements ControlPlaneV1Client {
     }
   }
 
-  async workspace(): Promise<WorkspaceSnapshotV1> {
-    return (await this.request("workspace", {})).json();
+  async workspace(signal?: AbortSignal): Promise<WorkspaceSnapshotV1> {
+    return (await this.request("workspace", {}, undefined, signal)).json();
   }
 
-  async *events(lastEventId?: EventId): AsyncIterable<ControlPlaneEventV1> {
+  async *events(lastEventId?: EventId, signal?: AbortSignal): AsyncIterable<ControlPlaneEventV1> {
     const response = await this.request("events", {
       Accept: "text/event-stream", ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
-    });
-    if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+    }, undefined, signal);
+    if (!response.body || response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream") {
+      await response.body?.cancel();
       throw new Error("Invalid event stream");
     }
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let pending = "";
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        pending += value;
-        const frames = pending.split(/\r?\n\r?\n/);
-        pending = frames.pop()!;
-        for (const frame of frames) {
-          const data = frame.split(/\r?\n/).filter(line => line.startsWith("data:"))
-            .map(line => line.slice(5).trimStart()).join("\n");
-          if (data) yield JSON.parse(data) as ControlPlaneEventV1;
-        }
-      }
-    } finally {
-      await reader.cancel();
-    }
+    yield* decodeEvents(response.body, signal);
   }
 
   chat(body: ChatRequest, key?: string) { return this.post<IngressAccepted>("chat", body, key, 202); }

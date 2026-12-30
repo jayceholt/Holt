@@ -137,17 +137,17 @@ function safeCode(error: unknown) {
   return "HANDLER_EXECUTION_FAILED";
 }
 
+function notifyObserver(callback: () => void | Promise<void>) {
+  try {
+    const result = callback();
+    if (result) void Promise.resolve(result).catch(() => {});
+  } catch {
+    // Observer failures cannot retry a committed claim or block shutdown.
+  }
+}
+
 function fireDetachedObserver(callback: () => void | Promise<void>) {
-  queueMicrotask(() => {
-    try {
-      const res = callback();
-      if (res && typeof (res as Promise<void>).then === "function") {
-        void Promise.resolve(res).catch(() => {});
-      }
-    } catch {
-      // Observers cannot change the outcome of an already settled claim or deadlock lifecycle.
-    }
-  });
+  queueMicrotask(() => notifyObserver(callback));
 }
 
 type PostSettlementEvent<TResult> =
@@ -521,9 +521,10 @@ export class IngressInboxDispatcher<TResult = unknown> {
   }
 
   private publish(record: IngressInboxRecord, batch: CommittedBatch) {
-    if (this.onCommitted) fireDetachedObserver(() => this.onCommitted!(record, batch));
+    // Preserve commit observer order without yielding between COMMIT and publication.
+    if (this.onCommitted) notifyObserver(() => this.onCommitted!(record, batch));
     if (this.eventSink) {
-      for (const event of batch.events) fireDetachedObserver(() => this.eventSink!.publish(event));
+      for (const event of batch.events) notifyObserver(() => this.eventSink!.publish(event));
     }
   }
 
