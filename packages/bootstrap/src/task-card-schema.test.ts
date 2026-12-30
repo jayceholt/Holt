@@ -193,3 +193,18 @@ test("incompatible pre-existing index rolls back v3 migration", t => {
   assert.equal(db.prepare("SELECT 1 FROM schema_migrations WHERE version=3").get(), undefined);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='idx_attempt_history'").get(), undefined);
 });
+
+test("existing v8 inbox rows invalidate old tokens once and retain revisions on reinit", t => {
+  const { db, root } = fixture(t);
+  cards(db);
+  db.exec(`DROP TRIGGER advance_message_revision;
+    ALTER TABLE card_inbox DROP COLUMN message_revision;
+    INSERT INTO card_inbox(ingress_seq,card_id,mode,guidance,created_at,updated_at)
+      VALUES (1,'a','direct','original',1,1)`);
+  initDataDir(root);
+  const revision = () => db.prepare("SELECT message_revision FROM card_inbox").get()?.message_revision;
+  assert.equal(revision(), 2);
+  db.exec("UPDATE card_inbox SET status='withdrawn', withdraw_reason='user'");
+  initDataDir(root);
+  assert.equal(revision(), 3);
+});

@@ -1,4 +1,4 @@
-import { registerDbOwner } from "./transaction.js";
+import { registerDbOwner, requireTransaction } from "./transaction.js";
 import type { DatabaseSync } from "node:sqlite";
 import {
   validateIngressInboxEnqueueInput,
@@ -77,25 +77,28 @@ export class SqliteIngressInboxStore implements IngressInboxStore {
   }
 
   enqueue(input: IngressInboxEnqueueInput): IngressInboxEnqueueResult {
+    return inImmediateTx(this.db, () => this.enqueueInTx(input));
+  }
+
+  enqueueInTx(input: IngressInboxEnqueueInput): IngressInboxEnqueueResult {
+    requireTransaction(this.db);
     const result = validateIngressInboxEnqueueInput(input);
     if (!result.ok) throw new RangeError("Invalid IngressInboxEnqueueInput: " + result.errors.join(", "));
     const v = result.value;
     const payloadJson = sqliteText(JSON.stringify(v.payload));
-    return inImmediateTx(this.db, () => {
-      const [inserted] = this.db.prepare(`
-        INSERT INTO ingress_inbox (source_event_id, lane_key, priority, category, payload_json,
-                                   status, attempts, last_error, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 'pending', 0, NULL, ?, ?)
-        ON CONFLICT(source_event_id) DO NOTHING RETURNING ${columns}
-      `).all(v.sourceEventId, v.laneKey, v.priority, v.category, payloadJson, v.createdAt, v.createdAt);
-      if (inserted) return { record: toRecord(inserted), deduplicated: false };
-      const existing = this.getBySourceEventId(v.sourceEventId);
-      if (!existing) throw new Error("Invalid ingress_inbox row");
-      if (existing.laneKey !== v.laneKey || existing.category !== v.category) {
-        throw new Error("Conflicting ingress_inbox source_event_id for different lane or category");
-      }
-      return { record: existing, deduplicated: true };
-    });
+    const [inserted] = this.db.prepare(`
+      INSERT INTO ingress_inbox (source_event_id, lane_key, priority, category, payload_json,
+                                 status, attempts, last_error, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'pending', 0, NULL, ?, ?)
+      ON CONFLICT(source_event_id) DO NOTHING RETURNING ${columns}
+    `).all(v.sourceEventId, v.laneKey, v.priority, v.category, payloadJson, v.createdAt, v.createdAt);
+    if (inserted) return { record: toRecord(inserted), deduplicated: false };
+    const existing = this.getBySourceEventId(v.sourceEventId);
+    if (!existing) throw new Error("Invalid ingress_inbox row");
+    if (existing.laneKey !== v.laneKey || existing.category !== v.category) {
+      throw new Error("Conflicting ingress_inbox source_event_id for different lane or category");
+    }
+    return { record: existing, deduplicated: true };
   }
 
   getBySeq(inboxSeq: number) {

@@ -1,5 +1,5 @@
 import type {
-  ApprovalResolutionV1, ArchiveCardRequest, CardId, CardInboxView, CardMessageId,
+  ControlPlaneError, ApprovalResolutionV1, ArchiveCardRequest, CardId, CardInboxView, CardMessageId,
   CardMessageRequest, CardView, ChatRequest, ControlPlaneEventV1, DecideApprovalRequest,
   EventId, IngressAccepted, MailboxAck, NewAttemptRequest, PickRequest, PostedResult,
   ReassignCardRequest, RerouteRequest, RerouteResult, StopCardRequest, WithdrawRequest,
@@ -234,13 +234,13 @@ export function createHttpMvpClient(options: {
 
 /** Reuse the same key when retrying a logical POST. */
 type Post<Body, Result, Id extends string> =
-  (id: Id, body: Body, idempotencyKey: string) => Promise<Result>;
+  (id: Id, body: Body, idempotencyKey?: string) => Promise<Result>;
 
 /** V1 transport boundary for the upcoming migration. */
 export interface ControlPlaneV1Client {
   workspace(): Promise<WorkspaceSnapshotV1>;
   events(lastEventId?: EventId): AsyncIterable<ControlPlaneEventV1>;
-  chat(body: ChatRequest, idempotencyKey: string): Promise<IngressAccepted>;
+  chat(body: ChatRequest, idempotencyKey?: string): Promise<IngressAccepted>;
   cardMessage: Post<CardMessageRequest, IngressAccepted, CardId>;
   withdraw: Post<WithdrawRequest, CardInboxView, CardMessageId>;
   reroute: Post<RerouteRequest, RerouteResult, CardMessageId>;
@@ -251,4 +251,91 @@ export interface ControlPlaneV1Client {
   archive: Post<ArchiveCardRequest, CardView, CardId>;
   decide: Post<DecideApprovalRequest, ApprovalResolutionV1, string>;
   ack: Post<Record<string, never>, MailboxAck, string>;
+}
+
+export class ControlPlaneHttpError extends Error {
+  constructor(readonly status: number, readonly envelope: ControlPlaneError) {
+    super(envelope.error.message);
+    this.name = "ControlPlaneHttpError";
+  }
+}
+
+export class ControlPlaneV1HttpClient implements ControlPlaneV1Client {
+  constructor(private readonly baseUrl: string, private readonly bearer: string) {}
+
+  private async request(path: string, headers: Record<string, string>, body?: string): Promise<Response> {
+    const response = await fetch(this.baseUrl.replace(/\/$/, "") + "/v1/" + path, {
+      method: body === undefined ? "GET" : "POST", redirect: "error", credentials: "omit",
+      headers: { Authorization: "Bearer " + this.bearer,
+        ...(body !== undefined && typeof location === "undefined" ? { Origin: new URL(this.baseUrl).origin } : {}), ...headers }, body,
+    });
+    if (!response.ok) {
+      const value: unknown = await response.json();
+      if (!isRecord(value) || !isString(value.requestId) || !isRecord(value.error) ||
+          !isString(value.error.code) || !isString(value.error.message) || typeof value.error.retryable !== "boolean") {
+        throw new Error("Invalid control plane error response");
+      }
+      throw new ControlPlaneHttpError(response.status, value as unknown as ControlPlaneError);
+    }
+    return response;
+  }
+
+  private async post<T>(path: string, body: unknown, key: string = crypto.randomUUID(), status = 200): Promise<T> {
+    const serialized = JSON.stringify(body);
+    const send = async (): Promise<T> => {
+      const response = await this.request(path, { "Content-Type": "application/json", "Idempotency-Key": key }, serialized);
+      if (response.status !== status) throw new Error("Unexpected command status");
+      return response.json();
+    };
+    // A lost response can follow a successful commit. Retry the same bytes and identity once.
+    try { return await send(); }
+    catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      return send();
+    }
+  }
+
+  async workspace(): Promise<WorkspaceSnapshotV1> {
+    return (await this.request("workspace", {})).json();
+  }
+
+  async *events(lastEventId?: EventId): AsyncIterable<ControlPlaneEventV1> {
+    const response = await this.request("events", {
+      Accept: "text/event-stream", ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
+    });
+    if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+      throw new Error("Invalid event stream");
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        pending += value;
+        const frames = pending.split(/\r?\n\r?\n/);
+        pending = frames.pop()!;
+        for (const frame of frames) {
+          const data = frame.split(/\r?\n/).filter(line => line.startsWith("data:"))
+            .map(line => line.slice(5).trimStart()).join("\n");
+          if (data) yield JSON.parse(data) as ControlPlaneEventV1;
+        }
+      }
+    } finally {
+      await reader.cancel();
+    }
+  }
+
+  chat(body: ChatRequest, key?: string) { return this.post<IngressAccepted>("chat", body, key, 202); }
+  cardMessage: ControlPlaneV1Client["cardMessage"] = (id, body, key) =>
+    this.post("cards/" + encodeId(id) + "/messages", body, key, 202);
+  withdraw: ControlPlaneV1Client["withdraw"] = (id, body, key) => this.post("messages/" + encodeId(id) + "/withdraw", body, key);
+  reroute: ControlPlaneV1Client["reroute"] = (id, body, key) => this.post("messages/" + encodeId(id) + "/reroute", body, key);
+  pick: ControlPlaneV1Client["pick"] = (id, body, key) => this.post("disambiguations/" + encodeId(id) + "/pick", body, key);
+  newAttempt: ControlPlaneV1Client["newAttempt"] = (id, body, key) => this.post("cards/" + encodeId(id) + "/new_attempt", body, key);
+  stop: ControlPlaneV1Client["stop"] = (id, body, key) => this.post("cards/" + encodeId(id) + "/stop", body, key);
+  reassign: ControlPlaneV1Client["reassign"] = (id, body, key) => this.post("cards/" + encodeId(id) + "/reassign", body, key);
+  archive: ControlPlaneV1Client["archive"] = (id, body, key) => this.post("cards/" + encodeId(id) + "/archive", body, key);
+  decide: ControlPlaneV1Client["decide"] = (id, body, key) => this.post("approvals/" + encodeId(id) + "/decide", body, key);
+  ack: ControlPlaneV1Client["ack"] = (id, body, key) => this.post("mailbox/" + encodeId(id) + "/ack", body, key);
 }

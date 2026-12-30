@@ -25,6 +25,7 @@ export const hasText = (expr: string) =>
     8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))) > 0`;
 
 const maxSequence = Number.MAX_SAFE_INTEGER - 1;
+const revisionColumn = "message_revision INTEGER NOT NULL DEFAULT 1 CHECK(message_revision BETWEEN 1 AND 9007199254740991)";
 const tables = {
   task_cards: `CREATE TABLE task_cards (
   card_id TEXT PRIMARY KEY NOT NULL
@@ -84,6 +85,7 @@ const tables = {
   rerouted_to_card_id TEXT REFERENCES task_cards(card_id) ON DELETE RESTRICT,
   created_at INTEGER NOT NULL CHECK(created_at BETWEEN 0 AND 9007199254740991),
   updated_at INTEGER NOT NULL CHECK(updated_at BETWEEN created_at AND 9007199254740991),
+  ${revisionColumn},
   FOREIGN KEY(card_id, attempt_id) REFERENCES task_attempts(card_id, attempt_id),
   CHECK(parent_seq IS NULL OR parent_seq <> card_seq),
   CHECK((status = 'rerouted') = (rerouted_to_card_id IS NOT NULL)),
@@ -208,7 +210,18 @@ const triggers = checks.flatMap(({ table, valid }) =>
     return definitions;
   }));
 
+// Cover all writers, including recovery that clears claim_epoch and lease ownership.
+triggers.push({ table: "card_inbox", name: "advance_message_revision",
+  sql: `CREATE TRIGGER advance_message_revision AFTER UPDATE OF status, claim_epoch, applying_at ON card_inbox
+    WHEN OLD.status IS NOT NEW.status OR OLD.claim_epoch IS NOT NEW.claim_epoch OR OLD.applying_at IS NOT NEW.applying_at
+    BEGIN UPDATE card_inbox SET message_revision = OLD.message_revision + 1 WHERE card_seq = NEW.card_seq; END` });
+
 export function installTaskCardContractChecks(db: DatabaseSync): void {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('card_inbox') WHERE name='message_revision'").get()) {
+    db.exec(`ALTER TABLE card_inbox ADD COLUMN ${revisionColumn}`);
+    // Invalidate pre-upgrade queued tokens, whose recovery history is unknown.
+    db.exec("UPDATE card_inbox SET message_revision = min(9007199254740991, claim_epoch + 2)");
+  }
   for (const { name, sql } of triggers) db.exec(`DROP TRIGGER IF EXISTS ${name}; ${sql};`);
   for (const { table, valid } of checks) {
     if (db.prepare(`SELECT 1 FROM ${table} AS NEW WHERE (${valid}) IS NOT TRUE LIMIT 1`).get() ||
