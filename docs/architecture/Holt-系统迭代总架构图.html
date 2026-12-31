@@ -1,0 +1,1525 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <style id="standalone-theme-fallback">
+    /* Standalone browser fallback palette (mirrors Antigravity light/dark semantic tokens) */
+    :root {
+      color-scheme: light dark;
+      --background: #ffffff;
+      --content: #f8fafc;
+      --card: #f4f6f9;
+      --sidebar: #f1f5f9;
+      --border: #d5dce6;
+      --card-border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --success: #15803d;
+      --warning: #b45309;
+      --error: #dc2626;
+      --chart-1: #2563eb;
+      --chart-2: #0891b2;
+      --chart-3: #059669;
+      --chart-4: #7c3aed;
+      --chart-5: #db2777;
+      --chart-6: #ea580c;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0f1117;
+        --content: #131722;
+        --card: #1a1f2e;
+        --sidebar: #161b26;
+        --border: #2e3648;
+        --card-border: #262d3d;
+        --foreground: #e5e9f0;
+        --muted-foreground: #9aa5b8;
+        --primary: #60a5fa;
+        --primary-foreground: #0b1120;
+        --success: #4ade80;
+        --warning: #fbbf24;
+        --error: #f87171;
+        --chart-1: #60a5fa;
+        --chart-2: #22d3ee;
+        --chart-3: #34d399;
+        --chart-4: #a78bfa;
+        --chart-5: #f472b6;
+        --chart-6: #fb923c;
+      }
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      background: var(--background);
+      color: var(--foreground);
+    }
+    header {
+      background: var(--background);
+      border-bottom: 1px solid var(--border);
+    }
+    button {
+      color: var(--foreground);
+      cursor: pointer;
+    }
+    .hidden { display: none !important; }
+  </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Holt 系统迭代总架构图 · v8.0（PR #1–#71）</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { background: var(--background); color: var(--foreground); margin: 0; padding: 0; }
+
+    .zone-router {
+      fill: color-mix(in srgb, var(--primary) 3.5%, var(--background));
+      stroke: color-mix(in srgb, var(--primary) 52%, var(--border));
+      stroke-width: 2;
+      stroke-dasharray: 8 5;
+    }
+    .zone-title {
+      font-size: 13px;
+      font-weight: 700;
+      fill: var(--primary);
+      pointer-events: none;
+    }
+
+    /* Three-color status node styling: done (green) / designed (yellow) / planned (red) */
+    .node-group { cursor: pointer; transition: opacity 0.2s ease; }
+    .node-group.is-dimmed { opacity: 0.2; }
+
+    .node-box {
+      stroke-width: 2;
+      transition: stroke 0.15s ease, stroke-width 0.15s ease, fill 0.15s ease;
+    }
+    .node-box-done {
+      fill: color-mix(in srgb, var(--success) 10%, var(--card));
+      stroke: color-mix(in srgb, var(--success) 75%, var(--border));
+    }
+    .node-box-designed {
+      fill: color-mix(in srgb, var(--warning) 12%, var(--card));
+      stroke: color-mix(in srgb, var(--warning) 80%, var(--border));
+    }
+    .node-box-planned {
+      fill: color-mix(in srgb, var(--error) 9%, var(--card));
+      stroke: color-mix(in srgb, var(--error) 72%, var(--border));
+      stroke-dasharray: 6 3;
+    }
+    .node-box-milestone {
+      stroke-width: 2.6;
+    }
+
+    .node-group:hover .node-box,
+    .node-group.is-highlighted .node-box,
+    .node-group.is-active .node-box {
+      stroke: var(--primary);
+      stroke-width: 2.8;
+    }
+
+    .node-title { font-size: 14px; font-weight: 700; fill: var(--foreground); pointer-events: none; }
+    .node-sub { font-size: 12px; fill: var(--muted-foreground); pointer-events: none; }
+    .node-tag {
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      fill: color-mix(in srgb, var(--foreground) 72%, var(--muted-foreground));
+      pointer-events: none;
+    }
+
+    .status-pill-bg-done { fill: color-mix(in srgb, var(--success) 18%, var(--background)); stroke: var(--success); stroke-width: 1.2; }
+    .status-pill-bg-designed { fill: color-mix(in srgb, var(--warning) 18%, var(--background)); stroke: var(--warning); stroke-width: 1.2; }
+    .status-pill-bg-planned { fill: color-mix(in srgb, var(--error) 16%, var(--background)); stroke: var(--error); stroke-width: 1.2; }
+    .status-pill-text-done { font-size: 12px; font-weight: 700; fill: var(--success); pointer-events: none; }
+    .status-pill-text-designed { font-size: 12px; font-weight: 700; fill: var(--warning); pointer-events: none; }
+    .status-pill-text-planned { font-size: 12px; font-weight: 700; fill: var(--error); pointer-events: none; }
+
+    .delta-pill-bg-new { fill: color-mix(in srgb, var(--primary) 18%, var(--background)); stroke: var(--primary); stroke-width: 1.2; }
+    .delta-pill-txt-new { font-size: 12px; font-weight: 700; fill: var(--primary); pointer-events: none; }
+    .delta-pill-bg-upd { fill: color-mix(in srgb, var(--chart-2) 15%, var(--background)); stroke: var(--chart-2); stroke-width: 1.1; }
+    .delta-pill-txt-upd { font-size: 12px; font-weight: 600; fill: var(--chart-2); pointer-events: none; }
+
+    .sub-badge-box { fill: var(--background); stroke-width: 1.4; }
+    .sub-badge-text {
+      font-size: 12px;
+      font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      fill: var(--foreground);
+      pointer-events: none;
+    }
+
+    .edge-group { transition: opacity 0.2s ease; }
+    .edge-group.is-dimmed { opacity: 0.14; }
+    .edge-halo { fill: none; stroke: var(--background); stroke-width: 6.5; stroke-linecap: butt; pointer-events: none; }
+    .edge-path {
+      fill: none;
+      stroke: var(--muted-foreground);
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      transition: stroke 0.15s ease, stroke-width 0.15s ease;
+    }
+    .edge-path-return { stroke-dasharray: 5 4; }
+    .edge-path-guard { stroke: var(--warning); }
+    .edge-path-store { stroke: var(--success); }
+    .edge-path-ctx { stroke: var(--chart-5); }
+    .edge-path-exec { stroke: var(--chart-2); }
+    .edge-group:hover .edge-path,
+    .edge-group.is-active .edge-path {
+      stroke: var(--primary);
+      stroke-width: 2.7;
+    }
+
+    .pill-group { cursor: pointer; transition: opacity 0.2s ease; }
+    .pill-group.is-dimmed { opacity: 0.14; }
+    .pill-rect {
+      fill: var(--card);
+      stroke: var(--border);
+      stroke-width: 1.3;
+      transition: fill 0.15s ease, stroke 0.15s ease;
+    }
+    .pill-text {
+      font-size: 12px;
+      font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      fill: var(--foreground);
+      pointer-events: none;
+    }
+    .pill-seq-bg { fill: var(--primary); }
+    .pill-seq-num {
+      font-size: 12px;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      fill: var(--primary-foreground);
+      pointer-events: none;
+      letter-spacing: -0.03em;
+    }
+    .edge-group:hover .pill-rect,
+    .edge-group.is-active .pill-rect,
+    .pill-group:hover .pill-rect,
+    .pill-group.is-active .pill-rect {
+      fill: var(--primary);
+      stroke: var(--primary);
+    }
+    .edge-group:hover .pill-text,
+    .edge-group.is-active .pill-text,
+    .pill-group:hover .pill-text,
+    .pill-group.is-active .pill-text {
+      fill: var(--primary-foreground);
+    }
+    .edge-group:hover .pill-seq-bg,
+    .edge-group.is-active .pill-seq-bg,
+    .pill-group:hover .pill-seq-bg,
+    .pill-group.is-active .pill-seq-bg {
+      fill: var(--primary-foreground);
+    }
+    .edge-group:hover .pill-seq-num,
+    .edge-group.is-active .pill-seq-num,
+    .pill-group:hover .pill-seq-num,
+    .pill-group.is-active .pill-seq-num {
+      fill: var(--primary);
+    }
+
+    .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: middle; margin-right: 4px; }
+    .legend-done { background: var(--success); }
+    .legend-designed { background: var(--warning); }
+    .legend-planned { background: var(--error); }
+
+    .ver-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      line-height: 1.3;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      white-space: nowrap;
+    }
+    .ver-btn:hover {
+      border-color: var(--primary);
+    }
+    .ver-btn.is-selected {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
+      font-weight: 700;
+    }
+    .ver-pr {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      opacity: 0.9;
+    }
+
+    #popover {
+      position: fixed;
+      z-index: 50;
+      width: min(520px, calc(100vw - 24px));
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      background: var(--card);
+      border: 1.5px solid var(--primary);
+      border-radius: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    }
+    #popover.hidden { display: none; }
+    .pop-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .pop-badge-done { background: color-mix(in srgb, var(--success) 16%, var(--background)); color: var(--success); border-color: var(--success); }
+    .pop-badge-designed { background: color-mix(in srgb, var(--warning) 16%, var(--background)); color: var(--warning); border-color: var(--warning); }
+    .pop-badge-planned { background: color-mix(in srgb, var(--error) 14%, var(--background)); color: var(--error); border-color: var(--error); }
+    .pop-badge-edge { background: color-mix(in srgb, var(--primary) 14%, var(--background)); color: var(--primary); border-color: var(--primary); }
+
+    .pop-list {
+      margin: 0;
+      padding-left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .pop-list li {
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--foreground);
+    }
+    .schema-pre {
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      overflow-x: auto;
+      white-space: pre;
+      margin: 0;
+    }
+    .tok-key { color: var(--chart-1); }
+    .tok-str { color: var(--success); }
+    .tok-num { color: var(--warning); }
+    .tok-cmt { color: var(--muted-foreground); font-style: italic; }
+  </style>
+</head>
+<body class="antialiased">
+  <div class="min-h-screen flex flex-col">
+    <header class="px-5 py-2.5 border-b border-[var(--border)] flex flex-col gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-4">
+          <h1 id="header-title" class="text-sm font-semibold m-0">Holt 系统迭代总架构图 · v8.0（PR #1–#71 · 2026-12-31）</h1>
+          <div id="legend-counts" class="flex flex-wrap items-center gap-3 text-xs font-medium"></div>
+        </div>
+        <span class="text-xs text-[var(--muted-foreground)]">点击版本号回溯 PR 演进 · 悬浮模块/连线看详情（英文附翻译） · 点击固定 · Esc 关闭</span>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div id="version-bar" class="flex flex-wrap items-center gap-1.5"></div>
+        <span id="version-summary" class="text-xs text-[var(--muted-foreground)]"></span>
+      </div>
+    </header>
+
+    <main class="flex-1 overflow-x-auto overflow-y-auto p-4 flex items-center justify-start 2xl:justify-center">
+      <svg viewBox="0 0 2504 1094" class="w-[2040px] min-w-[1540px] max-w-[2504px] h-auto shrink-0" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--muted-foreground)" />
+          </marker>
+          <marker id="arrow-guard" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--warning)" />
+          </marker>
+          <marker id="arrow-store" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--success)" />
+          </marker>
+          <marker id="arrow-ctx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--chart-5)" />
+          </marker>
+          <marker id="arrow-exec" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--chart-2)" />
+          </marker>
+          <marker id="arrow-active" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--primary)" />
+          </marker>
+        </defs>
+
+        <g id="layer-zone"></g>
+        <g id="layer-nodes"></g>
+        <g id="layer-edges"></g>
+        <g id="layer-pills"></g>
+      </svg>
+    </main>
+  </div>
+
+  <div id="popover" class="hidden p-3.5 space-y-2.5">
+    <div class="flex items-start justify-between gap-2 pb-2 border-b border-[var(--border)]">
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <span id="pop-name" class="font-mono text-sm font-bold text-[var(--primary)]"></span>
+          <span id="pop-badge" class="pop-badge"></span>
+        </div>
+        <div id="pop-route" class="text-xs text-[var(--muted-foreground)] mt-1"></div>
+      </div>
+      <button id="pop-close" class="hidden px-2 py-0.5 rounded text-xs bg-[var(--background)] border border-[var(--border)] shrink-0">✕</button>
+    </div>
+
+    <div id="pop-role-wrap" class="space-y-1">
+      <div class="text-xs font-bold text-[var(--foreground)]">作用</div>
+      <p id="pop-desc" class="text-xs leading-relaxed m-0 text-[var(--foreground)]"></p>
+    </div>
+
+    <div id="pop-points-wrap" class="hidden space-y-1">
+      <div class="text-xs font-bold text-[var(--foreground)]">设计思路</div>
+      <ul id="pop-points" class="pop-list"></ul>
+    </div>
+
+    <div id="pop-schema-wrap" class="space-y-1">
+      <div id="pop-schema-title" class="text-xs font-bold text-[var(--foreground)]">数据结构 / 接口</div>
+      <pre id="pop-schema" class="schema-pre"></pre>
+    </div>
+  </div>
+
+  <script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const el = (tag, attrs = {}, text = null) => {
+      const n = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+      if (text !== null) n.textContent = text;
+      return n;
+    };
+
+    const STATUS_META = {
+      done: { label: "已实现", color: "var(--success)", boxCls: "node-box-done", pillBg: "status-pill-bg-done", pillTxt: "status-pill-text-done", popCls: "pop-badge-done" },
+      designed: { label: "方案已定", color: "var(--warning)", boxCls: "node-box-designed", pillBg: "status-pill-bg-designed", pillTxt: "status-pill-text-designed", popCls: "pop-badge-designed" },
+      planned: { label: "未实现", color: "var(--error)", boxCls: "node-box-planned", pillBg: "status-pill-bg-planned", pillTxt: "status-pill-text-planned", popCls: "pop-badge-planned" }
+    };
+
+    // Sequential Version & PR Milestones (strictly ordered chronologically)
+    const VERSIONS = [
+      {
+        id: "v1.0",
+        label: "v1.0",
+        prRange: "PR #1–#24",
+        date: "2026-12-27",
+        title: "Holt 系统迭代总架构图 · v1.0（PR #1–#24 基线 · 2026-12-27）",
+        zoneTitle: "Holt Router 核心编排与双 Inbox 区（@holt/router — 入口骨架与 IngressInbox 已落地 · 任务卡与 CardInbox 方案已定）",
+        summary: "基线完成（357/357 PASS）：Contracts/Bootstrap、StateStore(v1-v2)、WebMVP、IngressAdapter、RouterOrchestrator 与 IngressInbox。",
+        added: [],
+        updated: [],
+        overrides: {
+          contracts: { status: "done", tag: "Phase 0 + #19" },
+          store: { status: "done", tag: "PR #1+#20–21 (v1–v2)" },
+          web: { status: "done", tag: "PR #3–#4 已合" },
+          ingress: { status: "done", tag: "PR #5–#9 完成" },
+          orch: { status: "done", tag: "PR #10–#14" },
+          inbox: { status: "done", tag: "PR #19–#24 OPEN" },
+          control: { status: "designed", tag: "M6 详设 · 未实现" },
+          route: { status: "designed", tag: "M2 详设 · 升级 #15–18" },
+          cmd: { status: "designed", tag: "M2 详设 · 未实现" },
+          card: { status: "designed", tag: "M1 详设 · 未实现" },
+          task: { status: "designed", tag: "M3 详设 · 未实现" },
+          evt: { status: "designed", tag: "M6 详设 · 未实现" },
+          apr: { status: "designed", tag: "M4 详设 · 未实现" },
+          llm: { status: "designed", tag: "M6 详设 · 未实现" },
+          ctx: { status: "planned", tag: "仅定义端口 · 待设计" },
+          feishu: { status: "planned", tag: "仅做格式翻译" },
+          trigger: { status: "planned", tag: "调度器未实现" },
+          mb: { status: "planned", tag: "待细化设计" },
+          eval: { status: "planned", tag: "未实现待设计" },
+          gateway: { status: "planned", tag: "未实现 · 待落地" }
+        }
+      },
+      {
+        id: "v2.0",
+        label: "v2.0 · M1",
+        prRange: "PR #26–#32",
+        date: "2026-12-28",
+        title: "Holt 系统迭代总架构图 · v2.0（M1 PR #26–#32 · 2026-12-28）",
+        zoneTitle: "Holt Router 核心编排与双 Inbox 区（@holt/router — 入口骨架、IngressInbox 与 M1 TaskCard/CardInbox 已落地）",
+        summary: "M1 完成（441/441 PASS）：落地 TaskCard & CardInbox、SQLite Schema v3 三表、同库单事务原子交接与 Router 切卡投递。",
+        added: ["card"],
+        updated: ["contracts", "store", "inbox"],
+        overrides: {
+          contracts: { status: "done", tag: "Phase 0 + #19 + #26" },
+          store: { status: "done", tag: "Schema v1–v3 (M1 #27–#30)" },
+          card: { status: "done", tag: "M1 #26–#32" },
+          inbox: { status: "done", tag: "PR #19–#24 + #30–#31" }
+        }
+      },
+      {
+        id: "v3.0",
+        label: "v3.0 · M2",
+        prRange: "PR #33–#39",
+        date: "2026-12-28",
+        title: "Holt 系统迭代总架构图 · v3.0（M2 PR #33–#39 · 2026-12-28）",
+        zoneTitle: "Holt Router 核心编排与双 Inbox 区（@holt/router — 入口/双Inbox/CardRouter/9指令与定时唤醒全部落地）",
+        summary: "M2 完成（557/557 PASS）：落地 CardRouter 确定性硬匹配、Schema v4 三表、9 类快车道指令与隔离 ScheduledWake。",
+        added: ["route", "cmd"],
+        updated: ["contracts", "store", "ingress"],
+        overrides: {
+          contracts: { status: "done", tag: "#19 + #26 + #33" },
+          store: { status: "done", tag: "Schema v1–v4 (M2 #34)" },
+          ingress: { status: "done", tag: "PR #5–#9 + #33" },
+          card: { status: "done", tag: "M1 #26–#32" },
+          route: { status: "done", tag: "M2 #33–#39" },
+          cmd: { status: "done", tag: "M2 #37–#38" }
+        }
+      },
+      {
+        id: "v4.0",
+        label: "v4.0 · M3",
+        prRange: "PR #40–#46",
+        date: "2026-12-28",
+        title: "Holt 系统迭代总架构图 · v4.0（M3 PR #40–#46 · 2026-12-28）",
+        zoneTitle: "Holt Router 核心编排与双 Inbox 区（路由/双Inbox/TaskCoordinator 调度层全部落地）",
+        summary: "M3 完成（674/674 PASS）：新建 @holt/task-coordinator、Schema v5 六表、Attempt/RunFence、零 Shell Worktree 隔离与并发排队。",
+        added: ["task"],
+        updated: ["contracts", "store"],
+        overrides: {
+          contracts: { status: "done", tag: "#19..#33 + #40" },
+          store: { status: "done", tag: "Schema v1–v5 (M3 #41)" },
+          ingress: { status: "done", tag: "PR #5–#9 + #33" },
+          card: { status: "done", tag: "M1 #26–#32" },
+          route: { status: "done", tag: "M2 #33–#39" },
+          cmd: { status: "done", tag: "M2 #37–#38" },
+          task: { status: "done", tag: "M3 #40–#46" }
+        }
+      },
+      {
+        id: "v5.0",
+        label: "v5.0 · M4",
+        prRange: "PR #47–#53",
+        date: "2026-12-28",
+        title: "Holt 系统迭代总架构图 · v5.0（M4 PR #47–#53 · 2026-12-28）",
+        zoneTitle: "Holt Router 核心编排与双 Inbox 区（路由/调度/ApprovalGate 审批闸门全部落地）",
+        summary: "M4 完成（805/805 PASS）：新建 @holt/approval-gate、Schema v6 approval_requests、SecretGuard 预审、60s/24h 双时钟与游标恢复。",
+        added: ["apr"],
+        updated: ["contracts", "store", "task"],
+        overrides: {
+          contracts: { status: "done", tag: "#19..#40 + #47" },
+          store: { status: "done", tag: "Schema v1–v6 (M4 #48–#51)" },
+          ingress: { status: "done", tag: "PR #5–#9 + #33" },
+          card: { status: "done", tag: "M1 #26–#32" },
+          route: { status: "done", tag: "M2 #33–#39" },
+          cmd: { status: "done", tag: "M2 #37–#38" },
+          task: { status: "done", tag: "M3 #40–#46 + #51" },
+          apr: { status: "done", tag: "M4 #47–#53" }
+        }
+      },
+      {
+        id: "v6.0",
+        label: "v6.0 · M5",
+        prRange: "PR #54–#60",
+        date: "2026-12-30",
+        title: "Holt 系统迭代总架构图 · v6.0（M5 PR #54–#60 · 2026-12-30）",
+        zoneTitle: "Holt Router 核心编排与双 Inbox 区（Router / TaskCard / Coordinator / ApprovalGate / MailboxRelay 全部落地）",
+        summary: "M5 完成（1,057/1,057 PASS）：新建 @holt/engine-gateway（Pi/Codex/AGY 适配）与 @holt/mailbox-relay（两阶段回执与人工 ACK）、Schema v7。",
+        added: ["gateway", "mb"],
+        updated: ["contracts", "store", "card", "task", "apr"],
+        overrides: {
+          contracts: { status: "done", tag: "#19..#47 + #54" },
+          store: { status: "done", tag: "Schema v1–v7 (M5 #55)" },
+          ingress: { status: "done", tag: "PR #5–#9 + #33" },
+          card: { status: "done", tag: "M1 #26–#32 + #56" },
+          route: { status: "done", tag: "M2 #33–#39" },
+          cmd: { status: "done", tag: "M2 #37–#38" },
+          task: { status: "done", tag: "M3 #40–#46 + #56–#57" },
+          apr: { status: "done", tag: "M4 #47–#53 + #57" },
+          gateway: { status: "done", tag: "M5 PR #54–#58, #60" },
+          mb: { status: "done", tag: "M5 PR #54–#55, #59–#60" }
+        }
+      },
+      {
+        id: "v7.0",
+        label: "v7.0 · M6 S1–S5",
+        prRange: "PR #61–#65",
+        date: "2026-12-30",
+        title: "Holt 系统迭代总架构图 · v7.0（PR #1–#65 · 2026-12-30）",
+        zoneTitle: "Holt Router 核心编排与双 Inbox 区（@holt/router + 调度/审批/中继/EventDispatcher 全线落地）",
+        summary: "当前已推 GitHub PR 最新进度（1,130/1,130 PASS）：M6 S1–S5 已建 OPEN PR #61–#65，ControlPlane（13 路由 + Schema v8）与 EventDispatcher（SSE 推流）落地；S6 前台模型编码完成待 R3 复审后提 #66。",
+        added: ["control", "evt"],
+        updated: ["contracts", "store", "web", "ingress", "inbox"],
+        overrides: {
+          contracts: { status: "done", tag: "#19..#54 + #61" },
+          store: { status: "done", tag: "Schema v1–v8 (M6 #62)" },
+          web: { status: "done", tag: "#3–4 + #64–65" },
+          ingress: { status: "done", tag: "#5–9 + #63" },
+          inbox: { status: "done", tag: "#19–24 + #63" },
+          card: { status: "done", tag: "M1 #26–#32 + #56 + #63" },
+          route: { status: "done", tag: "M2 #33–#39" },
+          cmd: { status: "done", tag: "M2 #37–#38" },
+          task: { status: "done", tag: "M3 #40–#46 + #56–#57" },
+          apr: { status: "done", tag: "M4 #47–#53 + #57" },
+          gateway: { status: "done", tag: "M5 PR #54–#58, #60" },
+          mb: { status: "done", tag: "M5 PR #54–#55, #59–#60" },
+          control: { status: "done", tag: "M6 #61–#65" },
+          evt: { status: "done", tag: "M6 #65" },
+          llm: { status: "designed", tag: "契约 #61 · 待 #66" }
+        }
+      },
+      {
+        id: "v7.1",
+        label: "v7.1 · S6 本地已测",
+        prRange: "m6-dev (34文件)",
+        date: "2026-12-30",
+        title: "Holt 系统迭代总架构图 · v7.1（M6 S6 本地工作区预览 · 1,193/1,193 PASS）",
+        zoneTitle: "Holt Router 核心编排与双 Inbox 区（S1–S6 全链路含 ForegroundLlm 与 16 场景 E2E 已通过测试）",
+        summary: "服务器 m6-dev 工作区实时态（1,193/1,193 PASS，待配额恢复做 R3 复审后建 PR #66）：ForegroundLlm（原生 fetch + SSE + 16 场景闭环）及 ControlPlane 组合根已就绪；仅余 S7 文档与 4 个后续外围模块。",
+        added: ["llm"],
+        updated: ["control", "evt", "route", "apr", "mb"],
+        overrides: {
+          contracts: { status: "done", tag: "#19..#61 + S6" },
+          store: { status: "done", tag: "Schema v1–v8 + S6 加固" },
+          web: { status: "done", tag: "#3–4 + #64–65" },
+          ingress: { status: "done", tag: "#5–9 + #63" },
+          inbox: { status: "done", tag: "#19–24 + #63 + S6" },
+          card: { status: "done", tag: "M1 #26–#32 + #56 + #63" },
+          route: { status: "done", tag: "M2 #33–#39 + S6" },
+          cmd: { status: "done", tag: "M2 #37–#38" },
+          task: { status: "done", tag: "M3 #40–#46 + #56–#57" },
+          apr: { status: "done", tag: "M4 #47–#53 + S6" },
+          gateway: { status: "done", tag: "M5 PR #54–#58, #60" },
+          mb: { status: "done", tag: "M5 #59–#60 + S6" },
+          control: { status: "done", tag: "M6 #61–#65 + S6" },
+          evt: { status: "done", tag: "M6 #65 + S6" },
+          llm: { status: "done", tag: "S6 1193·待 #66" }
+        }
+      },
+      {
+        id: "v8.0",
+        label: "v8.0 · M6 完结",
+        prRange: "PR #66–#71",
+        date: "2026-12-31",
+        isLatestPR: true,
+        title: "Holt 系统迭代总架构图 · v8.0（PR #1–#71 · M1–M6 全部合入 main · 2026-12-31）",
+        zoneTitle: "Holt Router 核心编排与双 Inbox 区（M1–M6 全部合入 main · 16 核心模块就绪 · 1,195/1,195 PASS）",
+        summary: "M6 全面收官并合入 main（57bd5a2，1,195/1,195 PASS）：拆分落地 PR #66–#71，ForegroundLlm（原生 fetch + Prefix Prompt + SSE + 16 场景 E2E）与 ControlPlane 组合根正式转绿；仅余 4 个外围规划模块。",
+        added: ["llm"],
+        updated: ["contracts", "store", "inbox", "route", "apr", "mb", "control", "evt"],
+        overrides: {
+          contracts: { status: "done", tag: "#19..#66 已合" },
+          store: { status: "done", tag: "Schema v1–v8 (#66)" },
+          web: { status: "done", tag: "#3–4 + #64–65" },
+          ingress: { status: "done", tag: "#5–9 + #63" },
+          inbox: { status: "done", tag: "#19–24, #63, #66" },
+          card: { status: "done", tag: "M1 #26–#32 + #56 + #63" },
+          route: { status: "done", tag: "M2 + #67 已合" },
+          cmd: { status: "done", tag: "M2 #37–#38" },
+          task: { status: "done", tag: "M3 #40–#46 + #56–#57" },
+          apr: { status: "done", tag: "M4 + #66 已合" },
+          gateway: { status: "done", tag: "M5 PR #54–#58, #60" },
+          mb: { status: "done", tag: "M5 + #66 已合" },
+          control: { status: "done", tag: "M6 #61–#71 已合" },
+          evt: { status: "done", tag: "M6 #65, #69 已合" },
+          llm: { status: "done", tag: "M6 #61, #66–#71" }
+        }
+      }
+    ];
+
+    const NODES = [
+      // === TOP ROW: FOUNDATION, STORAGE, CONTEXT ===
+      {
+        id: "contracts", status: "done",
+        tag: "PR #19..#54 + M6 #61",
+        label: "Contracts & Bootstrap · 契约与底座",
+        subs: ["全仓库公共类型契约、状态机校验、SQLite Schema v1–v8 与密钥脱敏守卫"],
+        meta: "packages/contracts · packages/bootstrap · Phase 0–M6 PR #61 持续演进",
+        x: 24, y: 20, w: 608, h: 120,
+        role: "定义全系统共享的数据结构、FSM（有限状态机）跃迁校验、SQLite（轻量本地数据库）Schema v1–v8 迁移与日志密钥脱敏守卫。",
+        points: [
+          "契约前置：各模块只依赖 @holt/contracts（公共契约包），上下游不互相硬耦合。",
+          "M1–M6 全域契约已齐备：TaskCard/CardInbox（#26）、CardRouter 9 操作指令（#33）、TaskCoordinator/RunFence（#40）、ApprovalGate（#47 补齐 waiting_approval → queued）、WorkerRunBinding/Receipt（#54）与 ControlPlane DTO/10 事件/ForegroundLlmPort（#61）。",
+          "Bootstrap 词法校验：shared sql-tokens.ts + verify*Schema() 在迁移与启动期校验 STRICT 表与防篡改触发器。"
+        ],
+        schema: `// 已落地核心契约模块（packages/contracts/src）\n{\n  "core": ["task-card.ts (#26)", "card-inbox.ts (#26)", "routing.ts (#33)", "task-coordinator.ts (#40)"],\n  "safetyAndExec": ["approval.ts (#47)", "worker-receipt.ts (#54)", "ingress-inbox.ts (#19/#63)"],\n  "controlAndLlm": ["control-plane.ts (#61)", "control-events.ts (#61)", "foreground-llm.ts (#61)"]\n}`
+      },
+      {
+        id: "store", status: "done",
+        tag: "Schema v1–v8 (M6 #62)",
+        label: "StateStore · SQLite WAL 单库底座",
+        subs: ["单机 WAL（预写日志）单库演进至 Schema v8（20 张核心表同库零重建）"],
+        meta: "packages/state-store · PR #1 + M1 #27–#30 + M2 #34 + M3 #41 + M4 #48–#51 + M5 #55 + M6 #62",
+        x: 776, y: 20, w: 844, h: 120,
+        badges: [
+          { label: "v1-2 底座/Inbox", x: 786, y: 104, w: 124, h: 24, doneFrom: "v1.0", designedFrom: "v1.0" },
+          { label: "v3 任务卡(M1)", x: 916, y: 104, w: 112, h: 24, doneFrom: "v2.0", designedFrom: "v1.0" },
+          { label: "v4 路由表(M2)", x: 1034, y: 104, w: 112, h: 24, doneFrom: "v3.0", designedFrom: "v1.0" },
+          { label: "v5 调度表(M3)", x: 1152, y: 104, w: 112, h: 24, doneFrom: "v4.0", designedFrom: "v1.0" },
+          { label: "v6 审批表(M4)", x: 1270, y: 104, w: 112, h: 24, doneFrom: "v5.0", designedFrom: "v1.0" },
+          { label: "v7 执行回执(M5)", x: 1388, y: 104, w: 116, h: 24, doneFrom: "v6.0", designedFrom: "v6.0" },
+          { label: "v8 控制面(M6)", x: 1510, y: 104, w: 102, h: 24, doneFrom: "v7.0", designedFrom: "v1.0" }
+        ],
+        role: "提供本地高可靠的单库 WAL（预写日志）持久化存储，把入站、任务卡、路由锚定、调度队列、审批单、Worker 绑定/回执与控制面游标全收在同一 SQLite 库内。",
+        points: [
+          "Schema v1–v8 无损单库演进：通过 inImmediateTx（同步立即写事务）实现跨表原子提交，严禁拆库导致双写裂缝。",
+          "既有物理表零重建：task_ledger（任务账本）追加 active_attempt_id / run_fence 列并阻断对托管卡绕过围栏；route_entries 冻结新主链写入，改由 card_route_anchors 承接。",
+          "防篡改 STRICT 表与触发器：v3（task_cards/attempts/card_inbox）、v4（card_route_anchors/pending_disambiguations/routing_events）、v5（task_queue 等 6 表）、v6（approval_requests）、v7（worker_runs/worker_receipts）、v8（control_turn_results/control_command_replays/control_stream_clock）。"
+        ],
+        schema: `// Holt SQLite Schema v1–v8 分版落地清单\n{\n  "v1_v2 (#1,#20)": ["nodes", "route_entries", "task_ledger", "mailbox_events", "eval_traces", "ingress_inbox"],\n  "v3_v5 (#27,#34,#41)": ["task_cards", "task_attempts", "card_inbox", "card_route_anchors", "pending_disambiguations", "routing_events", "task_queue", "scheduler_limits"],\n  "v6_v8 (#48,#55,#62)": ["approval_requests", "worker_runs", "worker_receipts", "control_turn_results", "control_command_replays", "control_stream_clock"]\n}`
+      },
+      {
+        id: "ctx", status: "planned",
+        tag: "仅定义端口 · 待设计",
+        label: "Context & Memory · 上下文与记忆",
+        subs: ["静动分离上下文拼装 · 长记忆召回（Memory 规范修订中）"],
+        meta: "仅定义 ContextAssembler 接口 · packages/contracts/src/memory.ts 暂停修订",
+        x: 1664, y: 20, w: 396, h: 120,
+        role: "按静动分离结构拼装喂给大模型的上下文，并按需召回个人长期记忆（long memory）与技能说明。",
+        points: [
+          "Prefix Cache（前缀缓存）优先：固定系统提示词、规则与工具集置顶且只追加不改写，动态任务卡摘要放在尾部。",
+          "边界隔离：Router（总控路由）与 ForegroundLlm（前台模型）只调用 ContextAssembler（上下文装配器）接口。",
+          "当前待定：Memory（长期记忆）与 Dreaming（记忆整理）规范正在修订，M1–M6 全程冻结未触碰 memory.ts。"
+        ],
+        schema: `{\n  "systemStatic": ["SOUL.md", "USER.md", "ActiveRules"],\n  "staticPrefixHash": "sha256:...", // 前缀缓存锁定\n  "dynamicTail": { "cardSummaries": ["..."], "userInput": "..." }\n}`
+      },
+
+      // === LEFT INGRESS & GATEWAY ===
+      {
+        id: "web", status: "done",
+        tag: "#3–4 + #64–65",
+        label: "WebClient · 网页工作台",
+        subs: ["全局对话 · 任务卡看板 · 审批抽屉", "已接入 V1 HTTP/SSE 客户端 (#64–65)"],
+        meta: "packages/web-mvp · PR #3–#4 已合主干 · M6 #64–#65 接入 V1 HTTP/SSE 客户端",
+        x: 24, y: 206, w: 232, h: 136,
+        role: "面向人的网页主工作台，提供全局对话、任务卡看板、高危审批抽屉，以及接入 ControlPlane 的 V1 HTTP/SSE 客户端。",
+        points: [
+          "基础 UI（PR #3–#4 已合）：含 3 栏布局、主题切换与本地模拟器（simulator）。",
+          "V1 HTTP 接入（M6 #64）：ControlPlaneV1HttpClient 携带 Idempotency-Key（幂等键）提交聊天/卡消息/命令，2ms 收 202 Accepted（已收件）。",
+          "V1 SSE 事件流（M6 #65）：EventStream + EventState + decodeEvents 校验 TurnId（回合号）/artifact URI（产物地址），支持 409 RESYNC_REQUIRED 指数退避重同步。"
+        ],
+        schema: `// WebClient 已落地能力\n{\n  "ui": ["main.ts", "render.ts", "workspace.ts (#3-#4)"],\n  "v1Client": ["ControlPlaneV1HttpClient (#64)", "EventStream / decodeEvents (#65)"],\n  "actions": ["chat -> 202", "cardMsg", "withdraw/reroute", "pick", "decideApproval", "ack"]\n}`
+      },
+      {
+        id: "feishu", status: "planned",
+        tag: "仅做格式翻译",
+        label: "FeishuBot · 飞书入口",
+        subs: ["手机远程发指令与审批卡片", "Webhook 回调服务端未实现"],
+        meta: "仅完成 FeishuPromptAdapter 结构翻译（#7）· Webhook 回调服务端未实现",
+        x: 24, y: 376, w: 232, h: 118,
+        role: "手机端远程交互入口，在飞书里发指令、看进度摘要并点击高危操作审批卡片。",
+        points: [
+          "Webhook（网络回调钩子）3 秒超时限制：收件后先落盘 Ingress Inbox（入站收件箱）并立刻回 200 OK（成功响应），防飞书重试刷爆。",
+          "幂等去重：用飞书 message_id（消息号）作 source_event_id（来源幂等键），自动丢弃重复回调。",
+          "Thread（话题串）经 card_route_anchors（M2 已建表）绑定 TaskCard（任务卡），换引擎重派不断链。"
+        ],
+        schema: `{\n  "channel": "feishu",\n  "adapter": "FeishuPromptAdapter (#7 已实现)",\n  "webhookServer": "未实现 (后续接 ControlPlane)"\n}`
+      },
+      {
+        id: "trigger", status: "planned",
+        tag: "调度进程未实现",
+        label: "TriggerScheduler · 定时唤醒",
+        subs: ["Cron 定时巡检 + 前置脚本门控", "消费侧已落地(#38)·调度进程未做"],
+        meta: "消费侧 ScheduledWakeCategoryHandler 已于 M2 #38 落地 · Cron 调度守护进程未实现",
+        x: 24, y: 528, w: 232, h: 118,
+        role: "按 Cron（定时计划）或外部事件主动发起周期巡检与后台任务唤醒。",
+        points: [
+          "Script Gate（零耗脚本门控）：先跑本地无模型脚本判断“有没有事”，确认有事再发 ScheduledWake（定时唤醒），省 Token（词元额度）。",
+          "消费侧已落地（M2 PR #38）：ScheduledWakeCategoryHandler 严格跳过对话路由表，走 schedule:<triggerId> 独立车道。",
+          "待实现：TriggerScheduler 定时调度守护进程与触发器注册配置尚未实现。"
+        ],
+        schema: `{\n  "triggerId": "cron_daily_check",\n  "laneKey": "schedule:cron_daily_check",\n  "consumerReady": "ScheduledWakeCategoryHandler (#38)"\n}`
+      },
+      {
+        id: "control", status: "done",
+        tag: "M6 #61–#65",
+        label: "ControlPlane · 控制面网关",
+        subs: ["零依赖 node:http · 13 条 /v1 路由", "WorkspaceSnapshot + 202 + CAS"],
+        meta: "packages/control-plane · M6 PR #61–#62, #64–#65 OPEN（S6 组合根待 PR #66）",
+        x: 396, y: 206, w: 236, h: 214,
+        role: "前后端边界的零依赖 HTTP（超文本协议）/ SSE（服务端实时推流）网关，负责鉴权、Origin 校验、202 收件回执、资源命令幂等与工作区快照。",
+        points: [
+          "两类写路径分离（PR #64）：POST /v1/chat 与 /v1/cards/:id/messages 经 IngressAdapter 落盘返 202（压测热入箱 p50=3.71ms）；撤回/改投/审批/点选/ACK 直调领域端口，由 control_command_replays（命令重放表）幂等防重。",
+          "严格安全校验：localBearer（本地令牌鉴权）+ Origin 白名单 + Sec-Fetch-Site 同源校验 + 256KiB 流式限流 + 数据库锁定返回 503。",
+          "断线重同步（PR #64–#65）：GET /v1/workspace 返回带单调游标的全量快照（含未过期 choose 与报告），配合 SSE /v1/events 消除漏事件。"
+        ],
+        schema: `// 13 端点核心面（M6 PR #64 已实现）\n{\n  "asyncInbox": ["POST /v1/chat -> 202", "POST /v1/cards/:id/messages -> 202"],\n  "directCas":  ["withdraw", "reroute", "disambiguations/:id/pick", "new_attempt", "stop", "reassign", "archive", "approvals/:id/decide", "mailbox/:id/ack"],\n  "readStream": ["GET /v1/workspace", "GET /v1/events (SSE + Last-Event-ID)"]\n}`
+      },
+      {
+        id: "ingress", status: "done",
+        tag: "#5–9 + #63",
+        label: "IngressAdapter · 入站适配层",
+        subs: ["多源统一网关 · 校验 + 翻译", "支持 explicitCardId 与 Web 标准化"],
+        meta: "packages/ingress-adapter · PR #5–#9 + M2 #33/#38 + M6 #63",
+        x: 396, y: 488, w: 236, h: 158,
+        role: "把网页、飞书、控制指令和定时唤醒等不同格式的输入，统一校验并翻译成 3 类标准消息投给 Router。",
+        points: [
+          "单一入口网关（IngressGateway）：每个消息源由独立 Adapter（适配器）翻译，渠道格式变动不波及下游。",
+          "M2 & M6 扩展：支持 9 类显式控制指令（#33/#38）、WebPrompt 认证身份标准化与 explicitCardId（显式卡号）冲突检验（#63）。",
+          "出口稳定：统一调用 DownstreamIngressPort（下游入站端口），接入 BufferedRouterOrchestrator。"
+        ],
+        schema: `// 统一输出 3 类消息\n{\n  "category": "prompt | command | scheduled_wake",\n  "source": "web_client | feishu | control_api | scheduler",\n  "explicitCardId": "card-T03 | undefined // #63 新增",\n  "payload": { "...": "已校验的强类型结构" }\n}`
+      },
+
+      // === CENTER ROUTER CORE ZONE ===
+      {
+        id: "orch", status: "done",
+        tag: "PR #10–#14",
+        label: "RouterOrchestrator · 入口骨架",
+        subs: ["3 字段最小校验 · 安全钩子注册表", "类型分发注册表 + 分层错误体系"],
+        meta: "packages/router · PR #10–#14 + PR #23–#24 演进为 BufferedRouterOrchestrator",
+        x: 808, y: 254, w: 272, h: 140,
+        role: "Router（总控路由）的统一入口门面，负责轻量一致性校验、可插拔安全鉴权钩子与异常收口。",
+        points: [
+          "不重复校验：信任适配层已校验完整 payload（载荷），此处只核对 category/source/correlationId 三字段防绕过。",
+          "IngressGuardRegistry（入口守卫注册表）：用 Map（映射表）按序跑守卫函数，Fail-Fast（快速失败）+ Fail-Closed（异常默认拒绝）。",
+          "卡在 Ingress Inbox 之前：非法参数和鉴权失败直接拒在门外，绝不写进持久化队列制造毒丸消息。"
+        ],
+        schema: `// 入口执行链（PR #10–#14 已落地）\n{\n  "1_sanityCheck": "category + source + correlationId",\n  "2_guardHooks": "IngressGuardRegistry (Map, Fail-Closed)",\n  "3_nextStep": "通过后 → Append 写入 Ingress Inbox"\n}`
+      },
+      {
+        id: "inbox", status: "done",
+        tag: "PR #19–#24 + #30 + M6 #63",
+        label: "IngressInbox & 逻辑分车道队列",
+        subs: ["入站持久化缓冲 + card/session 分车道", "双并发池 + 崩溃恢复 + 原子完成 CAS"],
+        meta: "packages/contracts · state-store · router · PR #19–#24 + M1 #30 + M6 #63",
+        x: 1244, y: 254, w: 300, h: 140,
+        role: "在入口校验与耗时的 Router 路由/大模型之间做持久化缓冲与分车道串行调度，防并发冲突与崩溃丢消息。",
+        points: [
+          "inbox_seq（入箱自增序号）：由 SQLite AUTOINCREMENT（自增主键）生成权威顺序，彻底杜绝中途丢消息导致的 Head-of-Line Blocking（队头阻塞）。",
+          "lane_key（车道分区键）与 M6 升级（#63）：对话用 session:<ch>:<conv>；显式卡投递/命令用 card:<cardId>（#63 已统一支持 explicitCardId）；定时唤醒用 schedule:<triggerId>。",
+          "原子完成 Port（M1 #30 + M6 #63）：支持 IngressCardHandoff 与 IngressCompletionPort（单事务落盘 ControlTurnResult 并按 claimNo CAS 标定 done，提交后同步发 SSE 事件）。"
+        ],
+        schema: `// SQLite ingress_inbox 与原子完成（#20–#24 + #63）\n{\n  "inboxSeq": 412,                      // 权威递增序列 (turnId = ing:412)\n  "laneKey": "session:web:main | card:C-03 | schedule:cron1",\n  "priority": "fast (4 slots) | normal (2 slots)",\n  "completion": "IngressCompletionPort (claimNo CAS + 同步事件发布)"\n}`
+      },
+      {
+        id: "route", status: "done",
+        tag: "M2 PR #33–#39 OPEN",
+        label: "CardRouter & 确定性硬匹配",
+        subs: ["双入口分流 + 硬匹配 + 30天查重消歧", "card_route_anchors 与 pending_disambiguations"],
+        meta: "packages/router · state-store · M2 PR #33–#36, #38–#39 OPEN",
+        x: 1708, y: 254, w: 320, h: 140,
+        role: "决定一条消息归属哪张任务卡、开新卡、还是前台快答；寻址目标永远是任务卡，彻底切断 Router 对 Worker 实例的直连。",
+        points: [
+          "免 LLM（大模型）硬匹配（#35）：CardRouteResolver 优先检查显式 cardId 与 card_route_anchors（外部线程锚定表），其次在全局框里匹配卡号/路径/文件名/artifact:// URI 硬证据。",
+          "受限 Router LLM 意图与 30 天查重（#36）：仅输入短摘要白名单（禁止喂入 Worker 过程日志），支持 4 分类（quick / deliver / disambiguate / spawn），超过 64 候选拒截断并对活跃/近期卡防重建。",
+          "V2 消费器切换（#38）：CardRoutingConsumer 用单事务封装硬匹配优先 + 防并发建卡碰撞 + 写入 pending_disambiguations（待点选表）。"
+        ],
+        schema: `// M2 路由决策与 Schema v4 表（PR #34–#38 已实现）\n{\n  "decision": "quick_chat | deliver_to_card | disambiguate | spawn_card",\n  "tables": ["card_route_anchors", "pending_disambiguations", "routing_events"],\n  "resolver": "CardRouteResolver (零 LLM 确定性优先)"\n}`
+      },
+      {
+        id: "cmd", status: "done",
+        tag: "M2 PR #37–#38 OPEN",
+        label: "Command & Wake 处理器",
+        subs: ["9 类快车道原子控制指令（停/撤/改投/并卡）", "定时唤醒隔离调度（跳过对话路由）"],
+        meta: "packages/router · M2 PR #37–#38 OPEN",
+        x: 808, y: 460, w: 272, h: 144,
+        role: "执行用户的显式控制命令与定时唤醒任务，与自然语言猜测完全隔离。",
+        points: [
+          "9 类控制指令走 fast（快车道）（#37）：CommandCategoryHandler 支持 stop（停）、withdraw_msg（撤回）、reroute_msg（改投）、new_attempt（新尝试）、reassign（换节点/引擎）、archive（归档）、status（状态）、pick_candidate（点选消歧）、merge_cards（并卡）。",
+          "作用域与 Savepoint 回滚（#37–#38）：forTxScope 绑定事务域与原 Prompt 溯源，merge_cards 同步更新目标 Attempt 版本栅栏。",
+          "ScheduledWake 隔离（#38）：ScheduledWakeCategoryHandler 按完整 triggerId 独立路由，绝不误入活跃对话。"
+        ],
+        schema: `// M2 指令全集与唤醒隔离（PR #37–#38 已实现）\n{\n  "commands": ["stop", "withdraw_msg", "reroute_msg", "new_attempt", "reassign", "archive", "status", "pick_candidate", "merge_cards"],\n  "handler": "CommandCategoryHandler + ScheduledWakeCategoryHandler"\n}`
+      },
+      {
+        id: "card", status: "done",
+        tag: "M1 PR #26–#32 OPEN",
+        label: "TaskCard & CardInbox · 任务卡",
+        subs: ["规范元数据 + 卡收件箱 CAS 状态机", "IngressFence 同库单事务原子交接"],
+        meta: "packages/contracts · state-store · router · M1 PR #26–#32 + M5 #56",
+        x: 1244, y: 460, w: 300, h: 144,
+        role: "作为任务的唯一持久规范来源（Canonical Source）与消息投递箱，彻底解耦随时可弃可重派的 Worker 实例。",
+        points: [
+          "Schema v3 三表落地（#27–#29）：task_cards（规范元数据/版本栅栏）、task_attempts（执行尝试代次）与 card_inbox（卡收件箱，含 message_revision 版本防竞争）。",
+          "同库单事务交接（#30）：SqliteIngressCardHandoff 在单事务内核验 ingress_inbox.attempts 围栏令牌，标定 done 并写入目标 card_inbox（内置 7 阶段故障注入与 SIGKILL 崩溃验证）。",
+          "CardInbox CAS（条件原子更新）（#29/#56）：queued→claimed→applying→acted|withdrawn|rerouted，仅 queued 允许按版本撤回/改投；显式广播先认领者唯一胜出并自动撤回兄弟行。"
+        ],
+        schema: `// M1 同库事务边界与 CardInbox 状态机（PR #26–#32 已实现）\n{\n  "tables": ["task_cards", "task_attempts", "card_inbox (含 message_revision #64)"],\n  "handoff": "SqliteIngressCardHandoff (BEGIN IMMEDIATE 原子交接)",\n  "status": "queued | claimed | applying | acted | withdrawn | rerouted"\n}`
+      },
+      {
+        id: "task", status: "done",
+        tag: "M3 PR #40–#46 + M5 #56–#57",
+        label: "TaskCoordinator & Attempt",
+        subs: ["1 尝试 = 1 Worktree + RunFence 围栏", "持久排队 + draining 停写确认后释槽"],
+        meta: "packages/task-coordinator · M3 PR #40–#46 + M4 #51 + M5 #56–#57 OPEN",
+        x: 1708, y: 460, w: 320, h: 144,
+        role: "负责任务卡的 Attempt（执行尝试）调度、独立 Git Worktree 隔离、多节点并发槽位排队与审批恢复调度。",
+        points: [
+          "多节点并发排队与槽位 CAS（#43）：TaskScheduler 基于 Schema v5 task_queue / scheduler_limits 按 slot_phase <> 'free' 计槽，支持老化防饥饿与超额拒绝；旧进程需经 draining（排空停写）确认后释槽。",
+          "零 Shell Worktree 与本地所有权（#44）：NodeSupervisor 为每次 Attempt 创建独立 Git Worktree，用节点本地所有权表 + lease（租约）隔离进程重启脑裂。",
+          "命令与审批恢复双路径（#42/#45/#51）：支持 supersede_and_restart、CardSteerAdapter，并与 ApprovalGate 联动完成 60s 热唤醒与冷恢复插队。"
+        ],
+        schema: `// M3 调度与 Attempt 围栏（PR #40–#46 已实现）\n{\n  "package": "@holt/task-coordinator",\n  "runFence": { "cardId": "C-03", "attemptId": "att-2", "runEpoch": 2 },\n  "slotPhase": "starting | active | draining | free"\n}`
+      },
+      {
+        id: "evt", status: "done",
+        tag: "M6 #65",
+        label: "EventDispatcher · 事件推流",
+        subs: ["10 类出站事件 + epoch 单调 ID", "RingBuffer 支持 Last-Event-ID 重放"],
+        meta: "packages/control-plane · M6 PR #65 OPEN",
+        x: 808, y: 670, w: 272, h: 136,
+        role: "把内部状态变化、路由回执、候选点选、审批提醒和流式回复统一封装为 10 类标准 SSE 事件推给控制面。",
+        points: [
+          "10 类严格事件（#61/#65）：chat.delta / chat.settled / route.receipt / route.disambiguate / card.updated / card.inbox.updated / attempt.updated / approval.requested / approval.resolved / mailbox.report。",
+          "单调游标与断线重放（#62/#65）：control_stream_clock 分配跨重启递增 epoch:counter；内存有界 RingBuffer 支持 Last-Event-ID 增量补发，缺帧回 409 RESYNC_REQUIRED。",
+          "零信任过滤与背压（#65）：EventDispatcher + EventBridge 按卡片权限过滤实时与重放帧，settledTurns 水位线拦截迟到旧 delta，慢消费者触发 write(false) 背压断流。"
+        ],
+        schema: `// M6 十类标准出站事件（control-events.ts 实测键）\n{\n  "chat": ["chat.delta", "chat.settled"],\n  "routingAndCard": ["route.receipt", "route.disambiguate", "card.updated", "card.inbox.updated", "attempt.updated"],\n  "gateAndReport": ["approval.requested", "approval.resolved", "mailbox.report"]\n}`
+      },
+      {
+        id: "apr", status: "done",
+        tag: "M4 PR #47–#53 + M5 #57",
+        label: "ApprovalGateManager · 审批护栏",
+        subs: ["SecretGuard Pre-Tool + 双道 CAS 围栏", "60s 热宽限 + 24h 单 Timer .unref() 泵"],
+        meta: "packages/approval-gate · M4 PR #47–#53 + M5 #57 OPEN",
+        x: 1244, y: 670, w: 300, h: 136,
+        role: "在 Worker 调用高危工具前同步拦截并落盘持久化审批单，协调 60 秒热宽限期、24 小时超时策略与恢复执行。",
+        points: [
+          "两道独立 SQLite CAS（#49/#51）：第一道裁决 CAS（人工 approve/reject/edit_args 与超时扫描竞争唯一胜出，Triggered 防篡改触发器锁死）；第二道执行认领 CAS（绑定 approvalRunFence 防热/冷双执行）。",
+          "SecretGuard 先行与提审复核（#50）：Pre-Tool Hook 先做密钥脱敏与参数规范化 SHA-256 提案哈希；edit_args 必重跑风险分级与范围校验防提权。",
+          "单 Timer 超时泵与游标恢复（#52）：ApprovalDeadlinePump 默认 .unref()（32 条/批），ApprovalRecovery 隔离 started → uncertain（不确定外部副作用）绝不盲重放。"
+        ],
+        schema: `// M4 审批闸门与双时钟（PR #47–#53 已实现）\n{\n  "package": "@holt/approval-gate",\n  "verdict": "allow | deny_silent | require_human_approval | allow_with_modified_args",\n  "safety": "SecretGuard + proposalHash + started->uncertain 隔离"\n}`
+      },
+      {
+        id: "mb", status: "done",
+        tag: "M5 PR #54–#55, #59–#60 OPEN",
+        label: "MailboxRelay · 两阶段回执",
+        subs: ["worker_receipts + mailbox_events 先收后结", "产物核验 → ReportPump 汇报 → 人工 ACK"],
+        meta: "packages/mailbox-relay · M5 PR #54–#55, #59–#60 OPEN",
+        x: 1708, y: 670, w: 320, h: 136,
+        role: "承接 Worker（执行器）发回的阶段进度与结案回执，按先接收、再校验产物、结算状态、汇报、最后人工 ACK 的五步持久化闭环。",
+        points: [
+          "五段幂等闭环（#55/#59）：Gateway 提交回执后先落盘 worker_receipts (received) 与 mailbox_events (consumed=0)；同身份但载荷冲突保留证据并隔离。",
+          "产物校验与原子结算（#59）：节点先在事务外核验封存产物 URI，再单事务结算 Attempt/Card 终态并校验停机事件；draining → free 释槽后才出终态报告。",
+          "ReportPump 与人工 ACK（#59）：ReportPump 租约防重放，通过前台摘要推送前端并等待人显式 POST /v1/mailbox/:id/ack 后才标 consumed=1。"
+        ],
+        schema: `// M5 两阶段回执与五段闭环（PR #55, #59 已实现）\n{\n  "package": "@holt/mailbox-relay",\n  "tables": ["worker_receipts (v7)", "mailbox_events (consumed=0->1)"],\n  "flow": "received -> artifactVerify -> settle -> ReportPump -> human ACK"\n}`
+      },
+
+      // === RIGHT EXTERNAL: FOREGROUND LLM & TELEMETRY ===
+      {
+        id: "llm", status: "done",
+        tag: "M6 #61, #66–#71",
+        label: "ForegroundLlm · 前台模型",
+        subs: ["零依赖原生 fetch 流式适配器", "M6 #61,#66–#71 已合 main"],
+        meta: "packages/contracts/src/foreground-llm.ts (#61) · packages/control-plane/src/foreground-fetch.ts (#68) · packages/router/src/foreground-handler.ts (#67) · 16 场景 E2E (#70)",
+        x: 2216, y: 254, w: 264, h: 214,
+        role: "零依赖原生 fetch（HTTP 客户端）流式适配器，严格只承接轻问答（streamQuickReply）、短摘要路由（routeByCardSummaries）与结案汇报（summarizeReceipt）三项前台推理。",
+        points: [
+          "契约与前台路由（#61, #67）：冻结 ForegroundLlmPort（前台模型端口）三方法与路由决策校验器 createForegroundHandler（前台处理器）。",
+          "前缀缓存友好适配器（#68）：foreground-prompts.ts（静动分离提示词）、provider-sse.ts（上游事件流解析）与 foreground-fetch.ts（原生 HTTP 适配）零第三方依赖落地。",
+          "组合根与全量闭环（#69, #70, #71）：接入 createControlPlaneRuntime（控制面运行组合根）启动恢复，16 场景真实回环与崩溃恢复 E2E 全部通过（1,195/1,195 PASS）并合入 main。"
+        ],
+        schema: `interface ForegroundLlmPort { // #61, #67–#70 已合 main\n  streamQuickReply(input): AsyncIterable<string>;\n  routeByCardSummaries(input): Promise<ForegroundRouteDecision>;\n  summarizeReceipt(input): Promise<string>;\n}`
+      },
+      {
+        id: "eval", status: "planned",
+        tag: "未实现待设计",
+        label: "Eval & Telemetry · 观测评估",
+        subs: ["路由改投率 · 前缀缓存命中率", "Token 成本与护栏拦截统计"],
+        meta: "仅 eval_traces 建表与 eval.ts 契约 · 聚合观测与离线评估未实现",
+        x: 2216, y: 568, w: 264, h: 238,
+        role: "落盘系统关键运行指标，量化路由准确度、前缀缓存省钱比例与护栏拦截效果。",
+        points: [
+          "路由质量反馈：统计“自动投递后被用户撤回/改投”的比例，反向优化卡片摘要和硬匹配规则。",
+          "Prefix Cache（前缀缓存）监控：追踪 cacheReadTokens（缓存命中词元）占比，揪出破坏缓存前缀的改动。",
+          "成本与人工介入：按任务卡与引擎统计耗时、花费和人工 Steer（引导）/ 审批次数。"
+        ],
+        schema: `{\n  "table": "eval_traces (Phase 0 已建表)",\n  "plannedMetrics": ["rerouteRate", "cacheHitRatio", "approvalLatencyMs", "costUsd"]\n}`
+      },
+
+      // === BOTTOM HARNESS & WORKERS ===
+      {
+        id: "gateway", status: "done",
+        tag: "M5 PR #54–#58, #60 OPEN",
+        label: "EngineGateway & Worker Adapters · 统一执行引擎网关与适配器",
+        subs: ["屏蔽 SDK / CLI 差异 · 围栏检查点认领 Card Inbox · 工具拦截直通 ApprovalGate · 三类适配器全部落地"],
+        meta: "packages/engine-gateway · M5 PR #54–#58, #60 OPEN",
+        x: 776, y: 924, w: 1284, h: 146,
+        badges: [
+          { label: "PiAdapter · Pi SDK 进程内 (PR #58 已实现)", x: 804, y: 1024, w: 380, h: 28, doneFrom: "v6.0", designedFrom: "v6.0" },
+          { label: "CodexCliAdapter · codex exec (PR #58 已实现)", x: 1224, y: 1024, w: 400, h: 28, doneFrom: "v6.0", designedFrom: "v6.0" },
+          { label: "AgyCliAdapter · agy stream (PR #58 已实现)", x: 1664, y: 1024, w: 368, h: 28, doneFrom: "v6.0", designedFrom: "v6.0" }
+        ],
+        role: "向下驱动 Pi SDK（开发工具包）/ Codex CLI（命令行）/ AGY CLI 三类执行引擎，在独立 Worktree 里执行任务并按检查点认领消息、拦截工具与提交回执。",
+        points: [
+          "能力探测与统一工具桥（#54/#58）：WorkerDriverV2 通过 probe() 声明 supportsPreToolGate 等能力，DriverToolBridge 把工具调用经 SHA-256 指纹透传 ApprovalGate。",
+          "围栏检查点闭环（#55–#56）：FencedCheckpointPort 严格按 claimWithGuidance → beginApply 两段推进，识别 blocked_head / stale_fence 绝不跳过队头。",
+          "三引擎适配全落地（#58）：PiAdapter（注入 PiHostPort）、CodexCliAdapter（按 thread_id 恢复）与 AgyCliAdapter（持久 stream-json）及崩溃替换失联 Worker（#57）已全量验收。"
+        ],
+        schema: `// EngineGateway 与三类适配器（PR #54–#58 已实现）\n{\n  "package": "@holt/engine-gateway",\n  "binding": "WorkerRunBinding { fence, turnNo, approvalRunFence }",\n  "adapters": ["PiAdapter", "CodexCliAdapter", "AgyCliAdapter (defaultDrivers)"]\n}`
+      }
+    ];
+
+    const EDGES = [
+      {
+        seq: "1", id: "e1", from: "web", to: "control", bidir: true,
+        fromName: "WebClient", toName: "ControlPlane", label: "HTTP/SSE",
+        d: "M 256 274 L 396 274", px: 326, py: 274,
+        desc: "网页端串行发 POST（提交请求，热入箱 p50=3.71ms），通过同源 SSE（服务端实时推流）接收流式回复、路由回执、候选点选与审批。",
+        schema: `{\n  "POST": "/v1/chat -> 202 { inboxSeq, turnId: 'ing:412' }",\n  "SSE":  "/v1/events -> 10 类 ControlPlaneEventV1 (Last-Event-ID 重放)"\n}`
+      },
+      {
+        seq: "2", id: "e2", from: "feishu", to: "control", bidir: true,
+        fromName: "FeishuBot", toName: "ControlPlane", label: "Webhook",
+        d: "M 256 402 L 396 402", px: 326, py: 402,
+        desc: "飞书 Webhook（网络回调钩子）推消息与审批卡片点击，落盘后立刻回 200 OK（成功响应）防超时重试（服务端待实现）。",
+        schema: `{\n  "sourceEventId": "om_msg_99182",\n  "feishuThreadId": "omt_card_anchor",\n  "status": "待后续实现 Feishu Webhook 服务端"\n}`
+      },
+      {
+        seq: "3", id: "e3", from: "control", to: "ingress",
+        fromName: "ControlPlane", toName: "IngressAdapter", label: "RawInput",
+        d: "M 514 420 L 514 488", px: 514, py: 454,
+        desc: "控制面把网页提交的文本、附件与 explicitCardId（显式卡号）交给 WebPromptAdapter 标准化（PR #63/#64 已打通）。",
+        schema: `{\n  "source": "web_client",\n  "rawBody": { "text": "把超时改成 30 秒", "explicitCardId": "card-T03" }\n}`
+      },
+      {
+        seq: "4", id: "e4", from: "trigger", to: "ingress", kind: "return",
+        fromName: "TriggerScheduler", toName: "IngressAdapter", label: "WakeEvt",
+        d: "M 256 580 L 396 580", px: 326, py: 580,
+        desc: "通过零耗 Script Gate（脚本门控）的定时触发事件，进入入站适配层翻译为 scheduled_wake（定时唤醒）。",
+        schema: `{\n  "triggerId": "cron_vps_check",\n  "eventSummary": "VPS 磁盘占用 89%",\n  "fireAt": 1798000000000\n}`
+      },
+      {
+        seq: "5", id: "e5", from: "ingress", to: "orch",
+        fromName: "IngressAdapter", toName: "RouterOrchestrator", label: "UnifiedMsg",
+        d: "M 632 548 L 730 548 L 730 324 L 808 324", px: 704, py: 548,
+        desc: "适配层经 DownstreamIngressPort（下游入站端口）投递标准化后的 3 类强类型消息（prompt / command / scheduled_wake）。",
+        schema: `{\n  "category": "prompt | command | scheduled_wake",\n  "correlationId": "corr-108",\n  "sourceEventId": "msg-8821"\n}`
+      },
+      {
+        seq: "6", id: "e6", from: "orch", to: "inbox",
+        fromName: "RouterOrchestrator", toName: "IngressInbox & 逻辑分车道队列", label: "Enqueue",
+        d: "M 1080 324 L 1244 324", px: 1162, py: 324,
+        desc: "BufferedRouterOrchestrator 通过 3 字段最小校验与安全守卫 Hook（钩子）后，写入 Ingress Inbox（入站收件箱）并打上 lane_key（车道分区键）。",
+        schema: `{\n  "laneKey": "session:web:main | card:C-03 | schedule:cron1",\n  "priority": "fast | normal",\n  "message": "UnifiedIngressMessage"\n}`
+      },
+      {
+        seq: "7", id: "e7", from: "inbox", to: "store", bidir: true, kind: "store",
+        fromName: "IngressInbox", toName: "StateStore [ingress_inbox]", label: "InboxWAL",
+        d: "M 1420 254 L 1420 140", px: 1420, py: 173,
+        desc: "落盘 SQLite ingress_inbox 表，靠自增 inbox_seq 定序、source_event_id 去重，并按 claimNo / expectedAttempts CAS 原子完结（PR #20–#21, #63）。",
+        schema: `{\n  "table": "ingress_inbox",\n  "inboxSeq": 412,\n  "cas": "claimNo = attempts (IngressCompletionPort #63)"\n}`
+      },
+      {
+        seq: "8a", id: "e8a", from: "inbox", to: "route", kind: "exec",
+        fromName: "逻辑分车道调度器", toName: "CardRouter & 确定性硬匹配", label: "PromptLane",
+        d: "M 1544 324 L 1708 324", px: 1626, py: 324,
+        desc: "【对话/卡车道】同车道按 inbox_seq 严格串行送入 CardRouteResolver，先跑显式 cardId 与硬匹配，未命中再调 ForegroundLlm（PR #35–#38）。",
+        schema: `{\n  "laneKey": "session:main | card:C-03",\n  "inboxSeq": 412,\n  "explicitCardId": null,\n  "text": "把 route-resolver 的超时改一下"\n}`
+      },
+      {
+        seq: "8b", id: "e8b", from: "inbox", to: "cmd",
+        fromName: "逻辑分车道调度器", toName: "Command & Wake 处理器", label: "FastLane",
+        d: "M 1300 394 L 1300 427 L 944 427 L 944 460", px: 1030, py: 427,
+        desc: "【快车道】9 类显式控制指令与定时唤醒按各自车道直达 CommandCategoryHandler / ScheduledWakeCategoryHandler（PR #37–#38）。",
+        schema: `{\n  "laneKey": "card:C-03 | schedule:cron1",\n  "priority": "fast",\n  "category": "command | scheduled_wake"\n}`
+      },
+      {
+        seq: "9", id: "e9", from: "route", to: "ctx", bidir: true, kind: "ctx",
+        fromName: "CardRouter", toName: "Context & Memory", label: "CtxRecall",
+        d: "M 1868 254 L 1868 140", px: 1868, py: 173,
+        desc: "硬匹配未命中需调模型时，装配静态前缀与活跃/近期任务卡短摘要（当前通过端口/白名单组装，Memory 长记忆服务待定）。",
+        schema: `{\n  "includeStaticPrefix": true,\n  "activeCardSummaries": ["C-03: 改路由模块 (packages/router)"],\n  "memoryStatus": "memory.ts 修订中"\n}`
+      },
+      {
+        seq: "10", id: "e10", from: "route", to: "llm", bidir: true, kind: "exec",
+        fromName: "CardRouter", toName: "ForegroundLlm", label: "IntentLLM",
+        d: "M 2028 324 L 2216 324", px: 2138, py: 324,
+        desc: "基于 CardSummary（短摘要）判断快答、投递、返回 1–8 张候选卡消歧，或 30 天查重后建卡（#61 冻结接口，#67–#70 全量接线并合入 main）。",
+        schema: `{\n  "kind": "quick | post | choose | create",\n  "cardIds": ["C-03", "C-07"] // choose 时 1–8 张候选卡\n}`
+      },
+      {
+        seq: "11a", id: "e11a", from: "route", to: "card", kind: "exec",
+        fromName: "CardRouter", toName: "TaskCard & CardInbox", label: "CardWrite",
+        d: "M 1790 394 L 1790 427 L 1450 427 L 1450 460", px: 1626, py: 427,
+        desc: "通过单事务交接 / IngressCompletionPort 写入目标卡 CardInbox（queued），或新建 TaskCard + 首条消息（PR #30/#38/#63）。",
+        schema: `{\n  "op": "append_card_inbox | create_card",\n  "cardId": "C-03",\n  "msgStatus": "queued"\n}`
+      },
+      {
+        seq: "11b", id: "e11b", from: "cmd", to: "card",
+        fromName: "Command & Wake 处理器", toName: "TaskCard & CardInbox", label: "CardCtrl",
+        d: "M 1080 532 L 1244 532", px: 1162, py: 532,
+        desc: "执行撤回（withdraw）、改投（reroute）、并卡（merge_cards）、停/归档/新尝试，全部带版本栅栏 CAS 防并发覆盖（PR #37–#38/#64）。",
+        schema: `{\n  "op": "withdraw | reroute | merge_cards | stop | archive",\n  "msgId": "cm-901", "expectedRevision": 1\n}`
+      },
+      {
+        seq: "11c", id: "e11c", from: "card", to: "store", bidir: true, kind: "store",
+        fromName: "TaskCard & CardInbox", toName: "StateStore [v3–v8]", label: "CardTx",
+        d: "M 1260 460 L 1260 444 L 1226 444 L 1226 140", px: 1226, py: 173,
+        desc: "在同一 SQLite 事务内原子落盘：标定 ingress_inbox done + 写 task_cards/card_inbox/control_turn_results（PR #30/#63）。",
+        schema: `{\n  "tx": ["CAS ingress_inbox='done'", "INSERT card_inbox", "UPSERT control_turn_results"],\n  "cas": "WHERE msg_id=? AND status='queued' AND message_revision=?"\n}`
+      },
+      {
+        seq: "12", id: "e12", from: "card", to: "task", kind: "exec",
+        fromName: "TaskCard & CardInbox", toName: "TaskCoordinator & Attempt", label: "Dispatch",
+        d: "M 1544 532 L 1708 532", px: 1626, py: 532,
+        desc: "新卡启动、supersede_and_restart 开新 Attempt（执行尝试）、换节点/引擎重派，或收件后唤醒当前在线 Attempt（PR #42–#45/#56）。",
+        schema: `{\n  "op": "start_attempt | wake_attempt | supersede_and_restart",\n  "cardId": "C-03", "attemptId": "att-2"\n}`
+      },
+      {
+        seq: "13", id: "e13", from: "task", to: "gateway", bidir: true, kind: "exec",
+        fromName: "TaskCoordinator & Attempt", toName: "EngineGateway & Workers", label: "WorkerRun",
+        d: "M 1748 604 L 1748 637 L 1626 637 L 1626 924", px: 1626, py: 882,
+        desc: "在独立 Git Worktree 里按 WorkerRunBinding 驱动 Pi / Codex / AGY Worker；检查点通过 FencedCheckpointPort CAS 认领队头（PR #56–#58）。",
+        schema: `{\n  "engine": "pi | codex | agy",\n  "binding": { "fence": "RunFence", "turnNo": 3 },\n  "checkpoint": "claimWithGuidance -> beginApply"\n}`
+      },
+      {
+        seq: "14a", id: "e14a", from: "gateway", to: "apr", bidir: true, kind: "guard",
+        fromName: "EngineGateway", toName: "ApprovalGateManager", label: "ToolGuard",
+        d: "M 1394 924 L 1394 806", px: 1394, py: 882,
+        desc: "Worker 调用工具前经 DriverToolBridge 计算提案 SHA-256 指纹与 SecretGuard 脱敏，交 ApprovalGate 判决并绑定审批围栏（PR #50/#57）。",
+        schema: `{\n  "tool": "shell_exec", "proposalHash": "sha256:...",\n  "verdict": "allow | deny_silent | require_human_approval | allow_with_modified_args"\n}`
+      },
+      {
+        seq: "14b", id: "e14b", from: "apr", to: "card", bidir: true, kind: "guard",
+        fromName: "ApprovalGateManager", toName: "TaskCard & CardInbox", label: "GateSync",
+        d: "M 1394 670 L 1394 604", px: 1394, py: 637,
+        desc: "审批挂起切至 waiting_approval；批准或超时后同步热唤醒，或槽位已回收时经 waiting_approval → queued 冷恢复高优插队（PR #47/#51）。",
+        schema: `{\n  "cardId": "C-03",\n  "fsm": "running -> waiting_approval -> queued | running"\n}`
+      },
+      {
+        seq: "15", id: "e15", from: "gateway", to: "mb", kind: "return",
+        fromName: "EngineGateway", toName: "MailboxRelay", label: "Receipt",
+        d: "M 1868 924 L 1868 806", px: 1868, py: 882,
+        desc: "后台引擎产出单轮进度或结案回执，先落盘 worker_receipts (received) 与 mailbox_events (consumed=0)（PR #55/#59）。",
+        schema: `{\n  "cardId": "C-03", "turnNo": 3,\n  "status": "progress | done | blocked | failed",\n  "artifactRefs": ["artifact://local/C-03/diff.patch"]\n}`
+      },
+      {
+        seq: "16a", id: "e16a", from: "mb", to: "task", kind: "return",
+        fromName: "MailboxRelay", toName: "TaskCoordinator & Attempt", label: "StateSync",
+        d: "M 1868 670 L 1868 604", px: 1868, py: 637,
+        desc: "产物核验后事务结算 Attempt 与任务卡终态，核对停机事件一致并经 draining → free 释放并发槽位（PR #59）。",
+        schema: `{\n  "attemptId": "att-2", "toStatus": "done",\n  "slotRelease": "draining -> free"\n}`
+      },
+      {
+        seq: "16b", id: "e16b", from: "mb", to: "llm", bidir: true, kind: "return",
+        fromName: "MailboxRelay", toName: "ForegroundLlm", label: "ReportLLM",
+        d: "M 2028 690 L 2088 690 L 2088 424 L 2216 424", px: 2138, py: 424,
+        desc: "ReportPump 在 SQLite 事务外调前台模型 summarizeReceipt() 整理结案汇报，推 EventDispatcher 后等待人显式 ACK 才标消费（PR #59）。",
+        schema: `{\n  "cardId": "C-03", "summary": "已修复 3 处边界测试",\n  "ack": "POST /v1/mailbox/:id/ack -> consumed=1"\n}`
+      },
+      {
+        seq: "17a", id: "e17a", from: "card", to: "evt", kind: "return",
+        fromName: "TaskCard & CardInbox", toName: "EventDispatcher", label: "CardEvt",
+        d: "M 1280 604 L 1280 637 L 944 637 L 944 670", px: 1090, py: 637,
+        desc: "提交后同栈同步发布 route.receipt / route.disambiguate / card.updated / card.inbox.updated / attempt.updated（PR #65）。",
+        schema: `{\n  "types": ["route.receipt", "route.disambiguate", "card.updated", "card.inbox.updated"],\n  "cardId": "C-03"\n}`
+      },
+      {
+        seq: "17b", id: "e17b", from: "apr", to: "evt", kind: "return",
+        fromName: "ApprovalGateManager", toName: "EventDispatcher", label: "ApprovalEvt",
+        d: "M 1244 738 L 1080 738", px: 1162, py: 738,
+        desc: "推送审批申请（approval.requested，含 expiresAt 到期时间）与审批裁决结果（approval.resolved）（PR #61/#65）。",
+        schema: `{\n  "type": "approval.requested | approval.resolved",\n  "approvalId": "apr-301", "expiresAt": 1798086400000\n}`
+      },
+      {
+        seq: "18", id: "e18", from: "evt", to: "control", kind: "return",
+        fromName: "EventDispatcher", toName: "ControlPlane", label: "ControlEvt",
+        d: "M 808 738 L 678 738 L 678 274 L 632 274", px: 710, py: 738,
+        desc: "经 EventBridge 与 createSseWriter 实时推送 ControlPlaneEventV1 到网页端 SSE，支持 Last-Event-ID 重放与背压保护（PR #65）。",
+        schema: `{\n  "eventId": "ev-epoch1-904",\n  "attention": "strong | live | silent",\n  "replay": "Last-Event-ID / 409 RESYNC_REQUIRED"\n}`
+      },
+      {
+        seq: "19", id: "e19", from: "mb", to: "eval", kind: "return",
+        fromName: "MailboxRelay", toName: "Eval & Telemetry", label: "EvalTrace",
+        d: "M 2028 738 L 2216 738", px: 2138, py: 738,
+        desc: "任务结案或用户改投后上报结构化观测日志，追踪路由命中率、前缀缓存命中率与 Token 成本（待实现）。",
+        schema: `{\n  "cardId": "C-03", "rerouted": false,\n  "cacheHitRatio": 0.92, "costUsd": 0.03\n}`
+      }
+    ];
+
+    const zoneLayer = document.getElementById("layer-zone");
+    const nodeLayer = document.getElementById("layer-nodes");
+    const edgeLayer = document.getElementById("layer-edges");
+    const pillLayer = document.getElementById("layer-pills");
+    const versionBar = document.getElementById("version-bar");
+    const versionSummary = document.getElementById("version-summary");
+    const headerTitle = document.getElementById("header-title");
+    const legendCounts = document.getElementById("legend-counts");
+
+    let activeVersionId = "v8.0";
+    let nodeEls = {}, edgeEls = {};
+    let pinnedKey = null, hoveredKey = null, hideTimer = null;
+
+    function resolveNodeAtVersion(n, verIdx) {
+      let status = n.status;
+      let tag = n.tag;
+      for (let i = 0; i <= verIdx; i++) {
+        const ov = VERSIONS[i].overrides && VERSIONS[i].overrides[n.id];
+        if (ov) {
+          if (ov.status) status = ov.status;
+          if (ov.tag) tag = ov.tag;
+        }
+      }
+      const ver = VERSIONS[verIdx];
+      const isNew = (ver.added || []).includes(n.id);
+      const isUpdated = !isNew && (ver.updated || []).includes(n.id);
+      return { ...n, status, tag, isNew, isUpdated };
+    }
+
+    function resolveBadgeColor(b, verIdx) {
+      if (b.doneFrom) {
+        const idxDone = VERSIONS.findIndex(v => v.id === b.doneFrom);
+        if (idxDone >= 0 && verIdx >= idxDone) return "var(--success)";
+      }
+      if (b.designedFrom) {
+        const idxDesign = VERSIONS.findIndex(v => v.id === b.designedFrom);
+        if (idxDesign >= 0 && verIdx >= idxDesign) return "var(--warning)";
+      }
+      return "var(--error)";
+    }
+
+    // Popover & Schema Highlighting (quote-aware // comment detection)
+    function highlightSchema(raw) {
+      return raw.split("\n").map(line => {
+        let inStr = false, cmtIdx = -1;
+        for (let i = 0; i < line.length - 1; i++) {
+          if (line[i] === '"' && line[i - 1] !== "\\") inStr = !inStr;
+          if (!inStr && line[i] === "/" && line[i + 1] === "/") { cmtIdx = i; break; }
+        }
+        const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        let code = esc(cmtIdx >= 0 ? line.slice(0, cmtIdx) : line);
+        const cmt = cmtIdx >= 0 ? `<span class="tok-cmt">${esc(line.slice(cmtIdx))}</span>` : "";
+        code = code
+          .replace(/"([^"]+)"(\s*:)/g, `<span class="tok-key">"$1"</span>$2`)
+          .replace(/:\s*"([^"]*)"/g, `: <span class="tok-str">"$1"</span>`)
+          .replace(/:\s*(\d+(?:\.\d+)?|true|false|null)/g, `: <span class="tok-num">$1</span>`);
+        return code + cmt;
+      }).join("\n");
+    }
+
+    const popover = document.getElementById("popover");
+    const popClose = document.getElementById("pop-close");
+    const popBadge = document.getElementById("pop-badge");
+    const popPointsWrap = document.getElementById("pop-points-wrap");
+    const popPoints = document.getElementById("pop-points");
+    const popSchemaTitle = document.getElementById("pop-schema-title");
+
+    function posPop(cx, cy) {
+      popover.style.left = "0px"; popover.style.top = "0px";
+      const r = popover.getBoundingClientRect(), pad = 12;
+      let left = cx + 16, top = cy + 16;
+      if (left + r.width + pad > window.innerWidth) left = cx - r.width - 16;
+      if (top + r.height + pad > window.innerHeight) top = window.innerHeight - r.height - pad;
+      popover.style.left = `${Math.max(pad, left)}px`;
+      popover.style.top = `${Math.max(pad, top)}px`;
+    }
+
+    function defaultMarker(e) {
+      if (e.kind === "guard") return "url(#arrow-guard)";
+      if (e.kind === "store") return "url(#arrow-store)";
+      if (e.kind === "ctx") return "url(#arrow-ctx)";
+      if (e.kind === "exec") return "url(#arrow-exec)";
+      return "url(#arrow)";
+    }
+
+    function setActiveVisual(key) {
+      NODES.forEach(n => {
+        if (nodeEls[n.id]) nodeEls[n.id].classList.toggle("is-active", key === `node:${n.id}`);
+      });
+      EDGES.forEach(e => {
+        const hit = key === `edge:${e.id}`, p = edgeEls[e.id];
+        if (!p) return;
+        p.edgeG.classList.toggle("is-active", hit);
+        p.pillG.classList.toggle("is-active", hit);
+        const m = hit ? "url(#arrow-active)" : defaultMarker(e);
+        p.path.setAttribute("marker-end", m);
+        if (e.bidir) p.path.setAttribute("marker-start", m);
+      });
+    }
+
+    function highlightNodeNeighborhood(nodeId) {
+      const activeNodes = new Set([nodeId]);
+      const activeEdges = new Set();
+      EDGES.forEach(e => {
+        if (e.from === nodeId || e.to === nodeId) {
+          activeEdges.add(e.id);
+          activeNodes.add(e.from);
+          activeNodes.add(e.to);
+        }
+      });
+      NODES.forEach(n => {
+        if (!nodeEls[n.id]) return;
+        nodeEls[n.id].classList.toggle("is-highlighted", n.id === nodeId);
+        nodeEls[n.id].classList.toggle("is-dimmed", !activeNodes.has(n.id));
+      });
+      EDGES.forEach(e => {
+        const hit = activeEdges.has(e.id), p = edgeEls[e.id];
+        if (!p) return;
+        p.edgeG.classList.toggle("is-dimmed", !hit);
+        p.pillG.classList.toggle("is-dimmed", !hit);
+        p.edgeG.classList.toggle("is-active", hit);
+        p.pillG.classList.toggle("is-active", hit);
+        const m = hit ? "url(#arrow-active)" : defaultMarker(e);
+        p.path.setAttribute("marker-end", m);
+        if (e.bidir) p.path.setAttribute("marker-start", m);
+      });
+    }
+
+    function clearHighlight() {
+      NODES.forEach(n => {
+        if (nodeEls[n.id]) nodeEls[n.id].classList.remove("is-highlighted", "is-dimmed", "is-active");
+      });
+      EDGES.forEach(e => {
+        const p = edgeEls[e.id];
+        if (!p) return;
+        p.edgeG.classList.remove("is-dimmed", "is-active");
+        p.pillG.classList.remove("is-dimmed", "is-active");
+        const m = defaultMarker(e);
+        p.path.setAttribute("marker-end", m);
+        if (e.bidir) p.path.setAttribute("marker-start", m);
+      });
+    }
+
+    function showPop(item, key, evt, pin) {
+      clearTimeout(hideTimer);
+      document.getElementById("pop-name").textContent = item.title;
+      popBadge.textContent = item.badgeText;
+      popBadge.className = `pop-badge ${item.badgeCls}`;
+      document.getElementById("pop-route").textContent = item.subtitle;
+      document.getElementById("pop-desc").textContent = item.role;
+
+      if (item.points && item.points.length) {
+        popPoints.innerHTML = "";
+        item.points.forEach(text => {
+          const li = document.createElement("li");
+          li.textContent = text;
+          popPoints.appendChild(li);
+        });
+        popPointsWrap.classList.remove("hidden");
+      } else {
+        popPointsWrap.classList.add("hidden");
+      }
+
+      popSchemaTitle.textContent = item.schemaTitle || "数据结构 / 接口";
+      document.getElementById("pop-schema").innerHTML = highlightSchema(item.schema);
+      popClose.classList.toggle("hidden", !pin);
+      popover.classList.remove("hidden");
+      if (evt) posPop(evt.clientX, evt.clientY);
+
+      if (item.nodeId) {
+        highlightNodeNeighborhood(item.nodeId);
+        if (nodeEls[item.nodeId]) nodeEls[item.nodeId].classList.add("is-active");
+      } else {
+        clearHighlight();
+        setActiveVisual(key);
+      }
+    }
+
+    function hidePop() {
+      popover.classList.add("hidden");
+      pinnedKey = hoveredKey = null;
+      clearHighlight();
+    }
+
+    function renderVersionBar() {
+      versionBar.innerHTML = "";
+      VERSIONS.forEach(v => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `ver-btn${v.id === activeVersionId ? " is-selected" : ""}`;
+        const spanLabel = document.createElement("span");
+        spanLabel.textContent = v.label;
+        const spanPr = document.createElement("span");
+        spanPr.className = "ver-pr";
+        spanPr.textContent = v.prRange;
+        btn.appendChild(spanLabel);
+        btn.appendChild(spanPr);
+        btn.addEventListener("click", () => {
+          if (activeVersionId !== v.id) {
+            activeVersionId = v.id;
+            hidePop();
+            renderAll();
+          }
+        });
+        versionBar.appendChild(btn);
+      });
+    }
+
+    function renderAll() {
+      const verIdx = Math.max(0, VERSIONS.findIndex(v => v.id === activeVersionId));
+      const ver = VERSIONS[verIdx];
+
+      renderVersionBar();
+      headerTitle.textContent = ver.title;
+      versionSummary.textContent = ver.summary;
+
+      zoneLayer.innerHTML = "";
+      nodeLayer.innerHTML = "";
+      nodeEls = {};
+
+      // 1. Render Router Container Zone
+      zoneLayer.appendChild(el("rect", {
+        x: 776, y: 206, width: 1284, height: 634, rx: 16, class: "zone-router"
+      }));
+      zoneLayer.appendChild(el("text", {
+        x: 776 + 18, y: 206 + 26, class: "zone-title"
+      }, ver.zoneTitle));
+
+      // 2. Render 20 Modules for the Active Version Snapshot
+      const counts = { done: 0, designed: 0, planned: 0 };
+
+      NODES.forEach(rawNode => {
+        const n = resolveNodeAtVersion(rawNode, verIdx);
+        counts[n.status]++;
+        const st = STATUS_META[n.status];
+        const g = el("g", { class: "node-group" });
+
+        g.appendChild(el("rect", {
+          x: n.x, y: n.y, width: n.w, height: n.h, rx: 10,
+          class: `node-box ${st.boxCls}${n.isNew ? " node-box-milestone" : ""}`
+        }));
+        g.appendChild(el("rect", {
+          x: n.x, y: n.y + 8, width: 5, height: n.h - 16, rx: 2.5, fill: st.color
+        }));
+
+        // Top status pill + PR tag
+        const badgeW = st.label.length * 13 + 16;
+        const bx = n.x + 14;
+        const by = n.y + 11;
+        g.appendChild(el("rect", { x: bx, y: by, width: badgeW, height: 22, rx: 11, class: st.pillBg }));
+        g.appendChild(el("text", { x: bx + badgeW / 2, y: by + 15, "text-anchor": "middle", class: st.pillTxt }, st.label));
+        if (n.tag) {
+          g.appendChild(el("text", { x: bx + badgeW + 8, y: by + 15, class: "node-tag" }, n.tag));
+        }
+
+        // Top-right milestone delta pill
+        if (n.isNew || n.isUpdated) {
+          const dLabel = n.isNew ? "★新增" : "▲演进";
+          const dw = 54;
+          const dx = n.x + n.w - dw - 8;
+          g.appendChild(el("rect", {
+            x: dx, y: by, width: dw, height: 22, rx: 11,
+            class: n.isNew ? "delta-pill-bg-new" : "delta-pill-bg-upd"
+          }));
+          g.appendChild(el("text", {
+            x: dx + dw / 2, y: by + 15, "text-anchor": "middle",
+            class: n.isNew ? "delta-pill-txt-new" : "delta-pill-txt-upd"
+          }, dLabel));
+        }
+
+        // Full-width title & subtitles
+        g.appendChild(el("text", { x: n.x + 14, y: n.y + 54, class: "node-title" }, n.label));
+        (n.subs || []).forEach((line, idx) => {
+          g.appendChild(el("text", { x: n.x + 14, y: n.y + 77 + idx * 20, class: "node-sub" }, line));
+        });
+        (n.badges || []).forEach(b => {
+          const bColor = resolveBadgeColor(b, verIdx);
+          let bLabel = b.label;
+          if (rawNode.id === "gateway" && bColor !== "var(--success)") {
+            bLabel = bLabel.replace("(PR #58 已实现)", "(未实现)");
+          }
+          g.appendChild(el("rect", { x: b.x, y: b.y, width: b.w, height: b.h, rx: 6, class: "sub-badge-box", stroke: bColor }));
+          g.appendChild(el("text", { x: b.x + b.w / 2, y: b.y + b.h / 2 + 4, "text-anchor": "middle", class: "sub-badge-text" }, bLabel));
+        });
+
+        const key = `node:${n.id}`;
+        const payload = {
+          nodeId: n.id,
+          title: n.label,
+          badgeText: `${st.label}${n.isNew ? " · 本版新增" : n.isUpdated ? " · 本版演进" : ""}`,
+          badgeCls: st.popCls,
+          subtitle: `${n.meta} · 当前视图: ${ver.label} (${ver.prRange})`,
+          role: n.role,
+          points: n.points,
+          schemaTitle: "核心数据结构 / 边界",
+          schema: n.schema
+        };
+
+        g.addEventListener("mouseenter", evt => {
+          if (!pinnedKey || pinnedKey === key) {
+            hoveredKey = key;
+            showPop(payload, key, evt, pinnedKey === key);
+          }
+        });
+        g.addEventListener("mousemove", evt => {
+          if (!pinnedKey && hoveredKey === key) posPop(evt.clientX, evt.clientY);
+        });
+        g.addEventListener("mouseleave", () => {
+          if (!pinnedKey) hideTimer = setTimeout(() => { if (!pinnedKey) hidePop(); }, 140);
+        });
+        g.addEventListener("click", evt => {
+          evt.stopPropagation();
+          if (pinnedKey === key) hidePop();
+          else { pinnedKey = key; showPop(payload, key, evt, true); }
+        });
+
+        nodeLayer.appendChild(g);
+        nodeEls[n.id] = g;
+      });
+
+      legendCounts.innerHTML =
+        `<span><i class="legend-dot legend-done"></i>已实现 (${counts.done})</span>` +
+        `<span><i class="legend-dot legend-designed"></i>方案已定未实现 (${counts.designed})</span>` +
+        `<span><i class="legend-dot legend-planned"></i>未实现待设计 (${counts.planned})</span>`;
+    }
+
+    // 3. Render Ordered Edges & Data Pills once
+    EDGES.forEach(e => {
+      const edgeG = el("g", { class: "edge-group" });
+      edgeG.appendChild(el("path", { d: e.d, class: "edge-halo" }));
+      let cls = "edge-path";
+      if (e.kind === "return") cls += " edge-path-return";
+      if (e.kind === "guard") cls += " edge-path-guard";
+      if (e.kind === "store") cls += " edge-path-store";
+      if (e.kind === "ctx") cls += " edge-path-ctx";
+      if (e.kind === "exec") cls += " edge-path-exec";
+
+      const m = defaultMarker(e);
+      const path = el("path", { d: e.d, class: cls, "marker-end": m });
+      if (e.bidir) path.setAttribute("marker-start", m);
+      edgeG.appendChild(path);
+      edgeLayer.appendChild(edgeG);
+
+      const pillW = Math.max(96, e.label.length * 7.3 + 38), pillH = 28, leftX = e.px - pillW / 2;
+      const pillG = el("g", { class: "edge-group pill-group" });
+      pillG.appendChild(el("rect", { x: leftX, y: e.py - 14, width: pillW, height: pillH, rx: 14, class: "pill-rect" }));
+      pillG.appendChild(el("circle", { cx: leftX + 15, cy: e.py, r: 11.5, class: "pill-seq-bg" }));
+      pillG.appendChild(el("text", { x: leftX + 15, y: e.py + 4, "text-anchor": "middle", class: "pill-seq-num" }, e.seq));
+      pillG.appendChild(el("text", { x: leftX + 30 + (pillW - 36) / 2, y: e.py + 4, "text-anchor": "middle", class: "pill-text" }, e.label));
+      pillLayer.appendChild(pillG);
+
+      const key = `edge:${e.id}`;
+      const payload = {
+        title: `#${e.seq} ${e.label}`,
+        badgeText: "数据流",
+        badgeCls: "pop-badge-edge",
+        subtitle: `${e.fromName} ${e.bidir ? "⇄" : "──►"} ${e.toName}`,
+        role: e.desc,
+        points: null,
+        schemaTitle: "传输数据结构",
+        schema: e.schema
+      };
+
+      pillG.addEventListener("mouseenter", evt => {
+        if (!pinnedKey || pinnedKey === key) {
+          hoveredKey = key;
+          showPop(payload, key, evt, pinnedKey === key);
+        }
+      });
+      pillG.addEventListener("mousemove", evt => {
+        if (!pinnedKey && hoveredKey === key) posPop(evt.clientX, evt.clientY);
+      });
+      pillG.addEventListener("mouseleave", () => {
+        if (!pinnedKey) hideTimer = setTimeout(() => { if (!pinnedKey) hidePop(); }, 140);
+      });
+      pillG.addEventListener("click", evt => {
+        evt.stopPropagation();
+        if (pinnedKey === key) hidePop();
+        else { pinnedKey = key; showPop(payload, key, evt, true); }
+      });
+
+      edgeEls[e.id] = { edgeG, pillG, path };
+    });
+
+    popover.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+    popover.addEventListener("mouseleave", () => {
+      if (!pinnedKey) hideTimer = setTimeout(() => { if (!pinnedKey) hidePop(); }, 140);
+    });
+    popClose.addEventListener("click", hidePop);
+    document.addEventListener("click", evt => { if (pinnedKey && !popover.contains(evt.target)) hidePop(); });
+    document.addEventListener("keydown", evt => { if (evt.key === "Escape") hidePop(); });
+
+    renderAll();
+  </script>
+</body>
+</html>
