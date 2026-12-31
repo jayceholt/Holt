@@ -65,7 +65,7 @@ test("16-step acceptance across two WAL connections and two Git supervisors", as
   assert.notEqual(db1, db2);
   for (const db of [db1, db2]) {
     assert.equal(db.prepare("PRAGMA journal_mode").get()?.journal_mode, "wal");
-    assert.equal(db.prepare("SELECT max(version) AS v FROM schema_migrations").get()?.v, 5);
+    assert.equal(db.prepare("SELECT max(version) AS v FROM schema_migrations").get()?.v, 6);
   }
   let time = 100;
   const now = () => time;
