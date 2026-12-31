@@ -8,6 +8,7 @@
     { "path": "../contracts" },
     { "path": "../ingress-adapter" },
     { "path": "../bootstrap" },
+    { "path": "../task-coordinator" },
     { "path": "../state-store" }
   ],
   "include": ["src/**/*.ts"]

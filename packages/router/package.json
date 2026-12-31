@@ -16,6 +16,7 @@
     "@holt/ingress-adapter": "*"
   },
   "devDependencies": {
+    "@holt/task-coordinator": "*",
     "@holt/bootstrap": "*",
     "@holt/state-store": "*"
   }
