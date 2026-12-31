@@ -583,3 +583,11 @@ if (parentPort && workerData?.race) {
     assert.equal(f.attempt().status, "waiting_approval");
   });
 }
+
+test("queue repair does not implicitly replay or dispatch", async t => {
+  const f = await fixture(t, true);
+  assert.equal(f.lifecycle.repairQueuesAndClaims().starting.length, 1);
+  assert.equal(f.starts.length, 0);
+  assert.equal((await f.lifecycle.replayOutboundMailbox()).started, 1);
+  assert.equal((await f.lifecycle.replayOutboundMailbox()).started, 0);
+});

@@ -99,7 +99,8 @@ export class ApprovalRecovery {
     try { this.options.onRecoveryError?.(stage, error); } catch { /* Continue replay. */ }
   }
 
-  async recoverOnStartup(): Promise<ApprovalRecoveryReport> {
+  async recoverOnStartup(stage: "all" | "started" | "remaining" = "all",
+    confirmedLost?: (taskId: TaskId, attemptId: AttemptId) => boolean): Promise<ApprovalRecoveryReport> {
     const report = {
       ownershipVerified: (await this.options.verifyCoordinatorOwnership()) === true,
       dueProcessed: 0, dueResolved: 0, dueMarkedOverdue: 0, startedMarkedUncertain: 0,
@@ -108,7 +109,7 @@ export class ApprovalRecovery {
     if (!report.ownershipVerified) return Object.freeze(report);
     const { manager, approvalStore, executionStore, clock = Date.now, coordinator, mailbox } = this.options;
     const limit = this.batchLimit;
-    for (;;) {
+    if (stage !== "started") for (;;) {
       const summary = await manager.resolveDue(limit, { deferReadyReplay: true });
       report.dueProcessed += summary.processed;
       report.dueResolved += summary.resolved;
@@ -119,13 +120,14 @@ export class ApprovalRecovery {
     const seenStarted = new Set<string>();
     // Live rows stay at the head of this cursorless query. Read past them on the next batch.
     let retained = 0;
-    for (;;) {
+    if (stage !== "remaining") for (;;) {
       const records = approvalStore.listStarted(limit + retained).filter(r => !seenStarted.has(r.approvalId));
       if (!records.length) break;
       for (const { approvalId, taskId, attemptId } of records) {
         seenStarted.add(approvalId);
-        if (await this.options.isAttemptLive?.(taskId, attemptId) ??
-            executionStore.isManagedTask?.(taskId)) {
+        const live = await this.options.isAttemptLive?.(taskId, attemptId);
+        if (stage === "started" ? live === true || confirmedLost?.(taskId, attemptId) !== true :
+            live ?? executionStore.isManagedTask?.(taskId)) {
           retained++;
           continue;
         }
@@ -135,9 +137,11 @@ export class ApprovalRecovery {
       }
     }
 
+    if (stage === "started") return Object.freeze(report);
     const { isAttemptLive } = this.options;
     async function release({ approvalId, taskId, attemptId }: ApprovalRecord) {
       // Without an authoritative registry, absence of a managed session proves nothing.
+      if (stage === "remaining" && !confirmedLost?.(taskId, attemptId)) return "retained";
       if (await isAttemptLive?.(taskId, attemptId) ?? executionStore.isManagedTask?.(taskId)) return "retained";
       const binding = executionStore.getRunBinding(taskId);
       return binding && binding.attemptId === attemptId && binding.status === "waiting_approval" &&

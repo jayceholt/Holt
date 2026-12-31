@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  toLegacyWorkerReceiptUsage, validateWorkerReceiptEnvelope, type ReceiptOutcome,
+  toLegacyWorkerReceiptUsage, validateWorkerReceiptEnvelope, validateReceiptIntake, type ReceiptOutcome,
   type TimestampMs, type WorkerReceiptEnvelope,
 } from "@holt/contracts";
 import type { CoordinatorCardInboxTx, SqliteAttemptStore } from "./attempt-store.js";
@@ -34,11 +34,13 @@ export interface WorkerReceiptRecord {
 export interface PersistReceiptResult { kind: "persisted" | "duplicate"; eventId: string; payloadHash: string }
 export interface SettleReceiptInput extends EventInput {
   expectedPayloadHash?: string;
-  artifactStatus: "verified" | "invalid";
+  artifactStatus: "verified" | "invalid" | "unavailable";
+  recheck?: () => "verified" | "invalid" | "unavailable";
   attempts: SqliteAttemptStore;
   cardInbox: CoordinatorCardInboxTx;
 }
 export type SettleReceiptResult =
+  | { kind: "received"; eventId: string }
   | { kind: "already_settled"; eventId: string; outcome: FinalOutcome; appliedThrough: number | null; settledRevision: number | null }
   | { kind: "stale" | "invalid"; eventId: string }
   | { kind: "progress" | "continue_card_inbox"; eventId: string; nextTurnNo: number; appliedThrough: number }
@@ -46,8 +48,12 @@ export type SettleReceiptResult =
 interface OwnedReport extends EventInput { leaseToken: string }
 export interface ClaimReportGenerationInput extends EventInput { leaseUntil: number }
 export type ClaimReportGenerationResult = { claimed: false } | { claimed: true; leaseToken: string; eventId: string; outcome: FinalOutcome };
-export interface SaveReportInput extends OwnedReport { reportText: string }
-export interface ReleaseReportLeaseInput extends OwnedReport { retryAt: number }
+export interface SaveReportInput extends OwnedReport {
+  reportText: string;
+  expectedPayloadHash?: string;
+  fallback?: boolean;
+}
+export interface ReleaseReportLeaseInput extends OwnedReport { retryAt: number; modelFailed?: boolean }
 export interface AckWorkerReceiptInput extends EventInput { authorizedSessionId: string; actorId?: string }
 export interface AckWorkerReceiptResult { kind: "acked" | "already_acked" | "forbidden_or_not_ready" }
 export interface UnackedReportRow {
@@ -116,7 +122,7 @@ const selectReceipt = `SELECT r.event_id eventId, r.attempt_id attemptId, r.run_
 
 const due = `r.outcome <> 'received' AND r.report_text IS NULL AND r.acked_at IS NULL AND r.retry_at <= :now
   AND (r.report_lease_until IS NULL OR r.report_lease_until <= :now)
-  AND (r.outcome <> 'settled' OR EXISTS (SELECT 1 FROM main.task_attempt_schedules a
+  AND (r.outcome NOT IN ('settled','invalid') OR EXISTS (SELECT 1 FROM main.task_attempt_schedules a
     WHERE a.attempt_id=r.attempt_id AND a.slot_phase='free'))
   AND EXISTS (SELECT 1 FROM main.mailbox_events m
     WHERE m.event_id=r.event_id AND m.direction='inbound' AND m.consumed=0)`;
@@ -146,7 +152,7 @@ export class SqliteWorkerReceiptStore {
     if (!m || m.has_null_byte || m.direction !== "inbound" || typeof m.payload_json !== "string") throw conflict;
     let parsed: unknown;
     try { parsed = JSON.parse(m.payload_json); } catch { throw conflict; }
-    const checked = validateWorkerReceiptEnvelope(parsed);
+    const checked = validateReceiptIntake(parsed);
     if (!checked.ok) throw conflict;
     const e = checked.value;
     if (e.receiptId !== r.eventId || e.fence.taskId !== m.task_id || e.fence.nodeId !== m.node_id ||
@@ -172,16 +178,19 @@ export class SqliteWorkerReceiptStore {
   }
 
   persistReceipt(envelope: WorkerReceiptEnvelope, now: Clock): PersistReceiptResult {
-    const checked = validateWorkerReceiptEnvelope(envelope);
+    const checked = validateReceiptIntake(envelope);
     if (!checked.ok) throw new TypeError(checked.errors.join(", "));
     const { fence, receiptId: eventId, turnNo } = checked.value;
     sqliteText(fence.taskId);
     sqliteText(fence.nodeId);
     sqliteText(fence.attemptId);
     const json = canonicalReceiptJson(checked.value);
+    if (Buffer.byteLength(json) > 1048576) throw new RangeError("Receipt exceeds 1 MiB");
     const payloadHash = sha256(json);
     return inImmediateTx<PersistReceiptResult>(this.db, () => {
       const time = sample(now);
+      if (!this.db.prepare(`SELECT 1 FROM task_attempt_schedules WHERE attempt_id=? AND task_id=? AND node_id=? AND engine=?`)
+        .get(fence.attemptId, fence.taskId, fence.nodeId, checked.value.engine)) throw new WorkerReceiptConflictError(eventId);
       const r = this.get(eventId), m = this.mailbox(eventId);
       if (r || m) {
         if (!r || r.payloadHash !== payloadHash) throw new WorkerReceiptConflictError(eventId);
@@ -215,7 +224,7 @@ export class SqliteWorkerReceiptStore {
       const { taskId, attemptId, nodeId, runEpoch } = fence;
       const finish = (outcome: FinalOutcome, through: number | null = null, revision: number | null = null) => {
         requireChange(this.db.prepare(`UPDATE main.worker_receipts SET outcome=?, applied_through=?,
-          settled_revision=?, updated_at=max(updated_at,?) WHERE event_id=? AND outcome='received'`)
+          settled_revision=?, retry_at=0,retry_count=0, updated_at=max(updated_at,?) WHERE event_id=? AND outcome='received'`)
           .run(outcome, through, revision, now, eventId).changes);
       };
       const run = this.runs.get(attemptId, runEpoch);
@@ -227,11 +236,28 @@ export class SqliteWorkerReceiptStore {
         finish("stale");
         return { kind: "stale", eventId };
       }
-      if (input.artifactStatus === "invalid") {
+      const status = !validateWorkerReceiptEnvelope(e).ok ? "invalid" :
+        input.artifactStatus === "verified" && input.recheck ? input.recheck() : input.artifactStatus;
+      if (status === "unavailable") {
+        requireChange(this.db.prepare(`UPDATE worker_receipts SET retry_at=?,retry_count=min(retry_count+1,9007199254740991),
+          updated_at=max(updated_at,?) WHERE event_id=? AND outcome='received'`)
+          .run(now + Math.min(60000, 1000 * 2 ** r.retryCount), now, eventId).changes);
+        return { kind: "received", eventId };
+      }
+      if (status === "invalid") {
+        if (getDbOwner(input.attempts) !== this.db) throw new WorkerReceiptSettlementError("Different attempt connection");
+        requireChange(this.db.prepare(`UPDATE task_attempt_schedules SET slot_phase='draining',lease_until=NULL,
+          hot_until=NULL,updated_at=max(updated_at,?) WHERE attempt_id=? AND run_epoch=? AND slot_phase='held'`)
+          .run(now, attemptId, runEpoch).changes);
+        requireChange(this.db.prepare(`UPDATE task_ledger SET run_fence=NULL,updated_at=max(updated_at,?)
+          WHERE task_id=? AND active_attempt_id=? AND run_fence=?`).run(now,taskId,attemptId,run.gateFence).changes);
+        if (!this.runs.markStoppedInTx({ attemptId, runEpoch, nowMs: now, stopReason: "protocol_fault" }))
+          throw new WorkerReceiptSettlementError("Lost worker fence");
+        input.attempts.emitStop(fence, now);
         finish("invalid");
         return { kind: "invalid", eventId };
       }
-      if (input.artifactStatus !== "verified") throw new WorkerReceiptSettlementError("Unverified artifacts");
+      if (status !== "verified") throw new WorkerReceiptSettlementError("Unverified artifacts");
       this.db.exec("SAVEPOINT sp_settle_act");
       if (appliedClaim) {
         const { cardSeq, cardId, claimEpoch } = appliedClaim;
@@ -296,10 +322,15 @@ export class SqliteWorkerReceiptStore {
   saveReport(input: SaveReportInput): boolean {
     return inImmediateTx(this.db, () => {
       const now = sample(input.now);
+      if (input.expectedPayloadHash !== undefined) {
+        const { record } = this.readReceipt(input.eventId);
+        if (record.payloadHash !== input.expectedPayloadHash) throw new WorkerReceiptConflictError(input.eventId);
+      }
       return !!this.db.prepare(`UPDATE main.worker_receipts SET report_text=?,report_owner=NULL,
+        retry_count=min(retry_count+?,9007199254740991),
         report_lease_until=NULL,updated_at=max(updated_at,?) WHERE event_id=? AND report_owner=?
         AND report_lease_until>? AND report_text IS NULL RETURNING event_id`)
-        .get(sqliteText(input.reportText), now, sqliteText(input.eventId), sqliteText(input.leaseToken), now);
+        .get(sqliteText(input.reportText), Number(input.fallback === true), now, sqliteText(input.eventId), sqliteText(input.leaseToken), now);
     });
   }
 
@@ -307,9 +338,9 @@ export class SqliteWorkerReceiptStore {
     return inImmediateTx(this.db, () => {
       const now = sample(input.now);
       return !!this.db.prepare(`UPDATE main.worker_receipts SET report_owner=NULL,report_lease_until=NULL,
-        retry_at=?,retry_count=min(retry_count + 1, 9007199254740991),updated_at=max(updated_at,?) WHERE event_id=? AND report_owner=?
+        retry_at=?,retry_count=min(retry_count + ?, 9007199254740991),updated_at=max(updated_at,?) WHERE event_id=? AND report_owner=?
         AND report_lease_until>? AND report_text IS NULL RETURNING event_id`)
-        .get(nonNegInt(input.retryAt), now, sqliteText(input.eventId), sqliteText(input.leaseToken), now);
+        .get(nonNegInt(input.retryAt), Number(input.modelFailed !== false), now, sqliteText(input.eventId), sqliteText(input.leaseToken), now);
     });
   }
 
@@ -318,7 +349,12 @@ export class SqliteWorkerReceiptStore {
       const { eventId, authorizedSessionId, actorId = authorizedSessionId } = input;
       const now = sample(input.now);
       sqliteText(eventId);
-      sqliteText(actorId);
+      if (!sqliteText(actorId).trim() || !authorizedSessionId.trim()) throw new RangeError("Invalid actor");
+      const record = this.get(eventId);
+      if (record?.reportText) {
+        try { this.readEnvelope(record, this.mailbox(eventId)); }
+        catch { return { kind: "forbidden_or_not_ready" }; }
+      }
       sqliteText(authorizedSessionId);
       const authorized = `SELECT 1 FROM main.task_attempt_schedules a
         JOIN main.task_ledger l ON l.task_id=a.task_id
@@ -344,25 +380,58 @@ export class SqliteWorkerReceiptStore {
     });
   }
 
+  readReceipt(eventId: string) {
+    const record = this.get(eventId);
+    if (!record) throw new WorkerReceiptConflictError(eventId);
+    const envelope = this.readEnvelope(record, this.mailbox(eventId));
+    const { taskId, attemptId, nodeId } = envelope.fence;
+    const row = this.db.prepare(`SELECT l.session_id,l.goal,c.acceptance_json,a.slot_phase FROM task_ledger l
+      JOIN task_cards c ON c.card_id=l.task_id JOIN task_attempt_schedules a USING(task_id)
+      WHERE l.task_id=? AND a.attempt_id=? AND a.node_id=? AND a.engine=?`)
+      .get(taskId,attemptId,nodeId,envelope.engine);
+    if (!row) throw new WorkerReceiptConflictError(eventId);
+    return { record, envelope, sessionId: String(row.session_id), goal: String(row.goal),
+      acceptanceCriteria: JSON.parse(String(row.acceptance_json)) as string[], free: row.slot_phase === "free" };
+  }
+
+  // Page raw keys first. A corrupt envelope must never hide the next cursor.
+  scanReceipts(stage: "received" | "generate" | "deliver", now: number,
+    after = { createdAt: 0, eventId: "" }, limit = 256, sessionId?: string) {
+    const where = stage === "received" ? "r.outcome='received' AND r.retry_at<=:now" :
+      stage === "generate" ? due : `r.report_text IS NOT NULL AND r.acked_at IS NULL
+      AND EXISTS (SELECT 1 FROM mailbox_events m JOIN task_ledger l USING(task_id)
+        WHERE m.event_id=r.event_id AND m.direction='inbound' AND m.consumed=0
+        AND (:session IS NULL OR l.session_id=:session))`;
+    return this.db.prepare(`SELECT r.created_at createdAt,r.event_id eventId FROM worker_receipts r
+      WHERE (${where}) AND (r.created_at,r.event_id)>(:time,:id)
+      ORDER BY r.created_at,r.event_id LIMIT :limit`).all({
+        ...(stage === "deliver" ? { session: sessionId ?? null } : { now: sample(now) }),
+        time: nonNegInt(after.createdAt), id: sqliteText(after.eventId), limit: pageSize(limit),
+      }) as unknown as { createdAt: number; eventId: string }[];
+  }
+
   listUnackedReports({ cursorTime = 0, cursorId = "", limit }: {
     cursorTime?: number; cursorId?: string; limit: number;
   }): UnackedReportRow[] {
-    const rows = this.db.prepare(`SELECT r.event_id eventId,r.attempt_id attemptId,r.run_epoch runEpoch,
-      r.turn_no turnNo,r.payload_hash payloadHash,r.report_text reportText,r.outcome,r.created_at createdAt,m.*
-      FROM main.worker_receipts r
-      JOIN main.task_attempt_schedules a ON a.attempt_id=r.attempt_id
-      JOIN (SELECT ${selectColumns("mailbox_events")} FROM main.mailbox_events) m
-        ON m.event_id=r.event_id AND m.task_id=a.task_id AND m.node_id=a.node_id
-      WHERE m.direction='inbound' AND m.consumed=0
-      AND r.report_text IS NOT NULL AND r.acked_at IS NULL AND (r.created_at,r.event_id)>(?,?)
-      ORDER BY r.created_at,r.event_id LIMIT ?`).all(nonNegInt(cursorTime), sqliteText(cursorId), pageSize(limit));
-    return rows.map(row => {
-      const receipt = row as unknown as WorkerReceiptRecord;
-      const { fence } = this.readEnvelope(receipt, row);
-      return { eventId: receipt.eventId, taskId: fence.taskId, nodeId: fence.nodeId,
-        payloadJson: row.payload_json as string, reportText: row.reportText as string,
-        outcome: row.outcome as FinalOutcome, createdAt: receipt.createdAt };
-    });
+    const result: UnackedReportRow[] = [];
+    let cursor = { createdAt: nonNegInt(cursorTime), eventId: sqliteText(cursorId) };
+    while (result.length < pageSize(limit)) {
+      const keys = this.scanReceipts("deliver", 0, cursor, Math.min(limit - result.length, 256));
+      if (!keys.length) break;
+      for (const key of keys) {
+        cursor = key;
+        try {
+          const { envelope, record, free } = this.readReceipt(key.eventId);
+          if (!record.reportText || record.ackedAt !== null || record.outcome === "received" ||
+              (!free && (record.outcome === "settled" || record.outcome === "invalid"))) continue;
+          result.push({ ...key, taskId: envelope.fence.taskId, nodeId: envelope.fence.nodeId,
+            payloadJson: canonicalReceiptJson(envelope), reportText: record.reportText, outcome: record.outcome });
+        } catch (error) {
+          if (!(error instanceof WorkerReceiptConflictError)) throw error;
+        }
+      }
+    }
+    return result;
   }
 
   listPendingReceived(limit: number): WorkerReceiptRecord[] {

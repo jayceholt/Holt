@@ -67,8 +67,14 @@ export class CoordinatorLifecycle {
 
   private replayTail = Promise.resolve();
 
-  replayOutboundMailbox(): Promise<MailboxReplayResult> {
-    const replay = this.replayTail.then(() => this.replayPending());
+  // Recovery evidence also applies to subsequent retries of this generation.
+  private protectedRuns: readonly RunFence[] = [];
+
+  replayOutboundMailbox(protectedRuns?: readonly RunFence[]): Promise<MailboxReplayResult> {
+    const replay = this.replayTail.then(() => {
+      if (protectedRuns) this.protectedRuns = protectedRuns;
+      return this.replayPending();
+    });
     this.replayTail = replay.then(() => undefined, () => undefined);
     return replay;
   }
@@ -168,6 +174,11 @@ export class CoordinatorLifecycle {
         } else if (kind === "attempt.wake") {
           const result = await runtime.wake(fence, event.payload.reason as AttemptWakeReason);
           if (result === "session_lost") {
+            if (this.protectedRuns.some(r => r.attemptId === fence.attemptId && r.runEpoch === fence.runEpoch &&
+                r.nodeId === fence.nodeId && r.taskId === fence.taskId)) {
+              counts.skipped++;
+              continue;
+            }
             store.scheduling.markDrainingForSessionLost(fence, this.now);
             if (event.payload.reason === "run_confirmed") { fail(); continue; }
           } else if (result === "accepted") {
@@ -201,11 +212,19 @@ export class CoordinatorLifecycle {
     return counts;
   }
 
-  async recoverOnStartup(): Promise<StartupRecoveryResult> {
-    this.options.verifySchema?.();
-    const repaired = this.options.store.scheduling.verifyAndRepairOnStartup(this.now, {
+  markLost(fence: RunFence) {
+    return this.options.store.scheduling.markDrainingForSessionLost(fence, this.now);
+  }
+
+  repairQueuesAndClaims() {
+    return this.options.store.scheduling.verifyAndRepairOnStartup(this.now, {
       cardInbox: this.options.cardInbox, queueAgingMs: this.policy.queueAgingMs,
     });
+  }
+
+  async recoverOnStartup(): Promise<StartupRecoveryResult> {
+    this.options.verifySchema?.();
+    const repaired = this.repairQueuesAndClaims();
     return { repaired, ...await this.tick() };
   }
 

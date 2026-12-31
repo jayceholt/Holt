@@ -176,6 +176,18 @@ export class SqliteWorkerRunStore {
     });
   }
 
+  listOccupiedRuns(nodeId: string) {
+    const rows = this.db.prepare(`SELECT a.task_id, a.attempt_id, a.run_epoch, a.slot_phase, r.gate_fence, r.stop_reason
+      FROM task_attempt_schedules a LEFT JOIN worker_runs r USING(attempt_id,run_epoch)
+      WHERE a.node_id=? AND a.slot_phase<>'free'`).all(sqliteText(nodeId));
+    return rows.map(row => {
+      if (!row.gate_fence) throw new Error("Occupied worker slot missing generation");
+      const fence = { taskId: String(row.task_id), attemptId: String(row.attempt_id),
+        nodeId, runEpoch: Number(row.run_epoch) };
+      return { fence, slot: String(row.slot_phase), reason: row.stop_reason as WorkerRunStopReason | null };
+    });
+  }
+
   getActive(attemptId: AttemptId): WorkerRunRecord | undefined {
     const row = this.db.prepare(selectRun + " WHERE attempt_id=? AND stop_reason IS NULL").get(sqliteText(attemptId));
     return row && { ...row } as unknown as WorkerRunRecord;

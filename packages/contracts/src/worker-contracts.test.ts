@@ -9,7 +9,7 @@ import {
   validateWorkerRunBinding, validateWorkerTokenUsage, toLegacyWorkerReceiptUsage, validateDriverStepResult,
 } from "./engine.js";
 import {
-  type ReceiptReadyEvent, workerReceiptId, parseWorkerReceiptId, validateAckReceiptRequest, validateWorkerReceiptEnvelope,
+  validateReceiptIntake, type ReceiptReadyEvent, workerReceiptId, parseWorkerReceiptId, validateAckReceiptRequest, validateWorkerReceiptEnvelope,
 } from "./worker-receipt.js";
 
 const attemptId = "ab".repeat(16);
@@ -179,4 +179,12 @@ test("V1 rejects progress and enforces the field whitelist at the fenced boundar
   for (const change of [{ status: "progress" }, { tokenUsage }, { phase: "done" }]) {
     assert.ok(!validateFencedAttemptReceipt({ ...fenced, receipt: { ...receipt, ...change } }).ok);
   }
+});
+
+test("intake preserves isolation evidence without accepting extra fields or active properties", () => {
+  const unsafe = { ...envelope, artifactRefs: [ref + "/%2e%2e"] };
+  assert.ok(validateReceiptIntake(unsafe).ok);
+  assert.equal(validateWorkerReceiptEnvelope(unsafe).ok, false);
+  assert.equal(validateReceiptIntake({ ...unsafe, approvalToken: "secret" }).ok, false);
+  assert.equal(validateReceiptIntake({ ...unsafe, get summary() { throw new Error(); } }).ok, false);
 });

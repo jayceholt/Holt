@@ -190,7 +190,7 @@ test("hash mismatch rolls back, invalid and stale receipts cannot finish a task"
   receipts.persistReceipt(envelope(), 12);
   assert.throws(() => receipts.settleReceipt({ ...settle, expectedPayloadHash: "wrong" }), WorkerReceiptConflictError);
   assert.equal(receipts.settleReceipt({ ...settle, artifactStatus: "invalid" }).kind, "invalid");
-  assert.ok(store.workerRuns.markStopped({ ...key, stopReason: "session_lost" }));
+  assert.equal(store.workerRuns.get(key.attemptId, key.runEpoch)?.stopReason, "protocol_fault");
   assert.equal(store.workerRuns.markStopped({ ...key, stopReason: "terminal" }), false);
   receipts.persistReceipt(envelope(2), 13);
   assert.equal(receipts.settleReceipt({ ...settle, now: Number.MAX_SAFE_INTEGER, eventId: envelope(2).receiptId }).kind, "stale");
@@ -225,7 +225,7 @@ test("ledger fence rotation blocks a current turn without acting on guidance", t
   assert.equal(store.coordinator.getCard("task")?.status, "running");
 });
 
-test("rejected settlement restores the applying claim and records stale", t => {
+test("suppressed settlement CAS restores the applying claim and leaves received", t => {
   const { store, db, receipts, envelope, settle, fence } = fixture(t);
   settle.cardInbox.appendOnce({ taskId: "task", sourceEventId: "guide",
     guidance: "check", interruptCurrentTool: false, createdAt: 12 });
@@ -240,9 +240,9 @@ test("rejected settlement restores the applying claim and records stale", t => {
   db.exec(`CREATE TEMP TRIGGER reject_finish BEFORE UPDATE OF status ON task_attempt_schedules
     WHEN NEW.status='done' AND EXISTS (SELECT 1 FROM card_inbox WHERE status='acted')
     BEGIN SELECT RAISE(IGNORE); END`);
-  assert.equal(receipts.settleReceipt(settle).kind, "stale");
+  assert.throws(() => receipts.settleReceipt(settle), { code: "storage_conflict" });
   assert.deepEqual(row(), before);
-  assert.equal(receipts.get(settle.eventId)?.outcome, "stale");
+  assert.equal(receipts.get(settle.eventId)?.outcome, "received");
 });
 
 test("retry saturates and mailbox tampering cannot redirect either ACK check", t => {
@@ -343,7 +343,7 @@ test("finalized replay and report listing check mailbox integrity", t => {
   assert.ok(receipts.saveReport({ eventId, leaseToken, now: 17, reportText: "report" }));
   db.prepare("UPDATE mailbox_events SET payload_json=replace(payload_json,'Built','Changed') WHERE event_id=?").run(eventId);
   assert.throws(() => receipts.settleReceipt(settle), WorkerReceiptConflictError);
-  assert.throws(() => receipts.listUnackedReports({ limit: 1 }), WorkerReceiptConflictError);
+  assert.deepEqual(receipts.listUnackedReports({ limit: 1 }), []);
 });
 
 test("ACK requires an assigned node before and after consumption", t => {
@@ -376,3 +376,27 @@ for (const table of ["task_attempts", "task_ledger", "worker_runs"]) {
     assert.equal(receipts.settleReceipt(settle).kind, "settled");
   });
 }
+
+test("reverse orphan and false worker identity cannot repair or create an intake pair", t => {
+  const { db, receipts, envelope, eventId } = fixture(t);
+  const e = envelope();
+  assert.throws(() => receipts.persistReceipt({ ...e, fence: { ...e.fence, nodeId: "remote" } }, 12),
+    WorkerReceiptConflictError);
+  assert.equal(receipts.get(eventId), undefined);
+  receipts.persistReceipt(e, 12);
+  db.exec("PRAGMA foreign_keys=OFF");
+  db.prepare("DELETE FROM mailbox_events WHERE event_id=?").run(eventId);
+  db.exec("PRAGMA foreign_keys=ON");
+  assert.throws(() => receipts.persistReceipt(e, 13), WorkerReceiptConflictError);
+  assert.equal(db.prepare("SELECT 1 FROM mailbox_events WHERE event_id=?").get(eventId), undefined);
+});
+
+test("invalid stop CAS failure rolls back isolation, fence and draining", t => {
+  const { db, receipts, envelope, settle, store, fence } = fixture(t);
+  receipts.persistReceipt(envelope(), 12);
+  db.exec("CREATE TEMP TRIGGER deny_stop BEFORE UPDATE ON worker_runs BEGIN SELECT RAISE(IGNORE); END");
+  assert.throws(() => receipts.settleReceipt({ ...settle, artifactStatus: "invalid" }));
+  assert.equal(receipts.get(settle.eventId)?.outcome, "received");
+  assert.ok(store.workerRuns.getActiveRun(fence, () => 16));
+  assert.equal(store.coordinator.getCurrentAttempt("task")?.slotPhase, "held");
+});
