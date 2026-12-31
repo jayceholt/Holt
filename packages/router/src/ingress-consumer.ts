@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { types } from "node:util";
 import type {
-  DisambiguationStore, IngressAcceptedResponse, IngressInboxRecord, IngressInboxRecoveryResult,
+  CardId, DisambiguationStore, IngressAcceptedResponse, IngressInboxRecord, IngressInboxRecoveryResult,
   IngressInboxStore, PreparedRoute, RoutingCommitPort, RoutingCommitResult, RoutingEventRecord,
   RoutingReceiptStore, RoutingScope, TimestampMs,
 } from "@holt/contracts";
@@ -32,6 +32,7 @@ export interface CardRoutingConsumerOptions {
   resolveScope: CardRoutingScopeResolver;
   guards?: IngressGuardRegistry | readonly (readonly [string, IngressGuard])[];
   onReceipt?: (event: RoutingEventRecord) => void | Promise<void>;
+  onWakeHint?: (cardIds: readonly CardId[]) => void | Promise<void>;
   onCommitted?: (record: IngressInboxRecord, result: Committed) => void | Promise<void>;
   onLostClaim?: (record: IngressInboxRecord) => void | Promise<void>;
   onError?: (record: IngressInboxRecord, code: string, cause?: unknown) => void | Promise<void>;
@@ -72,6 +73,7 @@ export class CardRoutingConsumer {
   private readonly markDelivered: RoutingReceiptStore["markDelivered"];
   private readonly resolveScope: CardRoutingScopeResolver;
   private readonly onReceipt?: (event: RoutingEventRecord) => void | Promise<void>;
+  private readonly onWakeHint?: CardRoutingConsumerOptions["onWakeHint"];
   private readonly onCommitted?: (record: IngressInboxRecord, result: Committed) => void | Promise<void>;
   private readonly onLostClaim?: (record: IngressInboxRecord) => void | Promise<void>;
   private readonly onError?: (record: IngressInboxRecord, code: string, cause?: unknown) => void | Promise<void>;
@@ -101,6 +103,7 @@ export class CardRoutingConsumer {
     if (!resolveScope) invalid("INVALID_CONFIG", "resolveScope");
     this.resolveScope = resolveScope;
     this.onReceipt = optionalFn(opts.onReceipt, "onReceipt");
+    this.onWakeHint = optionalFn(opts.onWakeHint, "onWakeHint");
     this.onCommitted = optionalFn(opts.onCommitted, "onCommitted");
     this.onLostClaim = optionalFn(opts.onLostClaim, "onLostClaim");
     this.onError = optionalFn(opts.onError, "onError");
@@ -326,6 +329,16 @@ export class CardRoutingConsumer {
     if (result.kind === "lost_claim") {
       try { await this.onLostClaim?.(record); } catch (cause) { await this.notifyError(record, "OBSERVER_FAILED", cause); }
       return;
+    }
+    if (this.onWakeHint && result.event.eventKind === "result") {
+      const payload = result.event.payload;
+      const cardIds = payload.kind === "delivered" ? [payload.delivery.cardId]
+        : payload.kind === "command_result" && (payload.op === "merge_cards" || payload.op === "reroute_msg")
+          ? [payload.cardId] : undefined;
+      if (cardIds) {
+        void Promise.resolve().then(() => this.onWakeHint!(cardIds))
+          .catch(cause => this.notifyError(record, "OBSERVER_FAILED", cause));
+      }
     }
     try {
       await this.onCommitted?.(record, result);

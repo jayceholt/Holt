@@ -7,18 +7,21 @@ export type ScheduleDispatchResult =
   | { readonly slot: ReservedAttemptSlot; readonly started: false; readonly lateStartStopped?: true }
   | { readonly slot: ReservedAttemptSlot; readonly started: true; readonly turnNo: number; readonly leaseUntil: TimestampMs };
 
+export interface TaskSchedulerOptions {
+  store: SchedulerStorePort;
+  runtime?: AttemptRuntimePort;
+  now?: CoordinatorClock;
+  policy?: Partial<CoordinatorPolicy>;
+  workerRuntime?: boolean;
+}
+
 export class TaskScheduler {
   private readonly store: SchedulerStorePort;
   private readonly runtime: AttemptRuntimePort | undefined;
   private readonly now: CoordinatorClock;
   private readonly policy: CoordinatorPolicy;
 
-  constructor(options: {
-    store: SchedulerStorePort;
-    runtime?: AttemptRuntimePort;
-    now?: CoordinatorClock;
-    policy?: Partial<CoordinatorPolicy>;
-  }) {
+  constructor(private readonly options: TaskSchedulerOptions) {
     this.store = options.store;
     this.runtime = options.runtime;
     this.now = options.now ?? Date.now;
@@ -26,11 +29,11 @@ export class TaskScheduler {
   }
 
   reserveNext() {
-    return this.store.scheduling.reserveNextSlot(this.now, this.policy);
+    return this.store.scheduling.reserveNextSlot(this.now, this.policy, { workerRuntime: this.options.workerRuntime });
   }
 
   confirmStarted(fence: RunFence) {
-    return this.store.scheduling.confirmStarted(fence, this.now, this.policy.leaseMs);
+    return this.store.scheduling.confirmStarted(fence, this.now, this.policy.leaseMs, { workerRuntime: this.options.workerRuntime });
   }
 
   recomputeQueue() {

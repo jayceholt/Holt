@@ -113,7 +113,7 @@ export interface TaskLedgerStore {
   listByStatus(status: TaskStatus): TaskRecord[];
 }
 
-/** Adapter contract implemented by each concrete worker execution engine. */
+/** @deprecated Use WorkerDriverV2 from ./engine.js for fenced attempt sessions. */
 export interface WorkerDriver {
   readonly engine: WorkerEngine;
   start(dispatch: TaskDispatch): Promise<void>;

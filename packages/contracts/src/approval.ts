@@ -3,6 +3,8 @@ import type { ApprovalDecision, ApprovalGateRequest, ToolHookInput } from "./gua
 import type { TaskStatus, WorkerDriver } from "./ledger.js";
 import type { AttemptId } from "./task-card.js";
 
+import type { WorkerRunBinding } from "./engine.js";
+
 export type ToolCallId = string;
 /** 36-character UUID identifying the current execution lease. */
 export type ApprovalRunFence = string;
@@ -23,6 +25,7 @@ export interface ApprovalCallKey {
 }
 
 export type WorkerPreToolInput = Omit<ToolHookInput, "phase" | "caller"> & ApprovalCallKey & {
+  readonly binding?: WorkerRunBinding;
   readonly phase: "before_tool_call";
   readonly caller: `worker:${TaskId}`;
   readonly runFence: ApprovalRunFence;
@@ -108,7 +111,7 @@ export type ApprovalResumeReceipt =
 
 export interface ApprovalCoordinatorPort {
   onApprovalWaiting(signal: ApprovalWaitingSignal): Promise<void>;
-  onApprovalResolved(signal: ApprovalResolved): Promise<ApprovalResumeReceipt>;
+  onApprovalResolved(signal: ApprovalResolved, options?: { preserveOwner?: boolean }): Promise<ApprovalResumeReceipt>;
 }
 
 export interface ApprovalResumeIntent {
@@ -128,6 +131,7 @@ export interface TaskRunBinding {
 }
 
 export interface TaskExecutionFenceStore {
+  isManagedTask?(taskId: TaskId): boolean;
   getRunBinding(taskId: TaskId): (TaskRunBinding & { readonly status: TaskStatus }) | undefined;
   bindRunFence(binding: TaskRunBinding, nowMs: TimestampMs): boolean;
   rotateRunFence(expected: TaskRunBinding, nextFence: ApprovalRunFence | null, nowMs: TimestampMs): boolean;
@@ -159,6 +163,8 @@ export interface ApprovalRecord extends ApprovalCallKey {
 }
 
 export interface CreateApprovalInput extends ApprovalCallKey {
+  readonly binding?: WorkerRunBinding;
+  readonly now?: ApprovalClock;
   readonly approvalId: string;
   readonly runFence: ApprovalRunFence;
   readonly toolName: string;
@@ -237,6 +243,7 @@ export type EnqueueColdResumeResult =
   | { readonly kind: "skipped" };
 
 export interface ClaimApprovedExecutionInput extends EnqueueColdResumeInput {
+  readonly binding?: WorkerRunBinding;
   readonly path: ApprovalExecutionPath;
   readonly nextFence: ApprovalRunFence;
 }

@@ -426,3 +426,13 @@ a.artifact:hover {background:var(--tint);border-color:var(--blue)}
   .shortcut {min-height:38px}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.receipt {
+  display: grid;
+  justify-items: start;
+  gap: .65rem;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+  border-inline-start: 3px solid currentColor;
+}
+.receipt .mono { white-space: normal; }

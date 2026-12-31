@@ -1,9 +1,11 @@
+import { SqliteWorkerReceiptStore } from "./worker-receipt-store.js";
+import { SqliteWorkerRunStore } from "./worker-run-store.js";
 import { SqliteApprovalExecutionStore } from "./approval-execution.js";
 import { SqliteApprovalStore } from "./approval-store.js";
 import { SqliteCoordinatorStore } from "./coordinator-store.js";
 import { SqliteCardRoutingStore } from "./card-routing-store.js";
 import { SqliteIngressCardHandoff } from "./ingress-card-handoff.js";
-import { SqliteCardInboxStore } from "./card-inbox-store.js";
+import { SqliteWorkerCheckpointStore, SqliteCardInboxStore } from "./card-inbox-store.js";
 import { SqliteTaskCardStore } from "./task-card-store.js";
 import { DatabaseSync } from "node:sqlite";
 import { SqliteRouteTableStore } from "./route-table-store.js";
@@ -14,6 +16,8 @@ import { verifySchema } from "./sqlite.js";
 
 export class HoltStateStore {
   readonly db: DatabaseSync;
+  readonly workerRuns: SqliteWorkerRunStore;
+  readonly workerReceipts: SqliteWorkerReceiptStore;
   readonly approvals: SqliteApprovalStore;
   readonly approvalExecution: SqliteApprovalExecutionStore;
   readonly routes: SqliteRouteTableStore;
@@ -22,12 +26,15 @@ export class HoltStateStore {
   readonly cards: SqliteTaskCardStore;
   readonly mailbox: SqliteMailboxStore;
   readonly ingressInbox: SqliteIngressInboxStore;
+  readonly workerCheckpoints: SqliteWorkerCheckpointStore;
   readonly cardInbox: SqliteCardInboxStore;
   readonly cardRouting: SqliteCardRoutingStore;
   readonly cardHandoff: SqliteIngressCardHandoff;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.workerRuns = new SqliteWorkerRunStore(db);
+    this.workerReceipts = new SqliteWorkerReceiptStore(db);
     this.approvals = new SqliteApprovalStore(db);
     this.approvalExecution = new SqliteApprovalExecutionStore(db);
     this.routes = new SqliteRouteTableStore(db);
@@ -36,6 +43,7 @@ export class HoltStateStore {
     this.cards = new SqliteTaskCardStore(db);
     this.mailbox = new SqliteMailboxStore(db);
     this.ingressInbox = new SqliteIngressInboxStore(db);
+    this.workerCheckpoints = new SqliteWorkerCheckpointStore(db);
     this.cardInbox = new SqliteCardInboxStore(db);
     this.cardRouting = new SqliteCardRoutingStore(db);
     this.cardHandoff = new SqliteIngressCardHandoff(db);

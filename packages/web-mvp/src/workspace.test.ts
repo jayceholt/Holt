@@ -192,3 +192,19 @@ test("a reconnect snapshot taken before successful POSTs cannot undo a decision 
   assert.equal(state.errorBanner, null);
   assert.deepEqual(notices, ["已批准本次操作", "已停止"]);
 });
+
+test("SSE, reconnect and delayed snapshot cannot duplicate or ACK reports", async () => {
+  const { state, receive, refresh, act, client } = await setup();
+  const report = state.snapshot.receipts![0]!;
+  let calls = 0;
+  client.ackReceipt = async () => { calls++; };
+  receive(report);
+  await refresh();
+  assert.equal(state.snapshot.receipts?.length, 1);
+  assert.equal(calls, 0);
+  await act("ackReceipt", report.eventId);
+  receive(report);
+  await refresh();
+  assert.equal(calls, 1);
+  assert.equal(state.snapshot.receipts?.length, 0);
+});

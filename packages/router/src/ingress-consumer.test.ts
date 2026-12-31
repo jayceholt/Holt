@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { RoutingEventRecord } from "@holt/contracts";
-import { SqliteRoutingCommitter } from "@holt/state-store";
+import { SqliteCardRoutingTxBridge, SqliteRoutingCommitter } from "@holt/state-store";
 import { fixture, gate, prompt, wake } from "./routing-test-fixture.js";
 
 test("startup recovers, expires, replays including expiry, then claims without external completion", async t => {
@@ -136,4 +136,55 @@ test("throwing onCommitted still delivers receipts and stop inside callbacks nev
   assert.equal(delivered.length, 1);
   assert.deepEqual(f.cardRouting.listUndelivered(), []);
   assert.equal(consumerRef.getState(), "stopped");
+});
+
+test("managed prompt commits its queue before wake hint and isolates observer failure", async t => {
+  const f = fixture(t);
+  const bridge = new SqliteCardRoutingTxBridge({ db: f.db, managedPlan: {
+    baseOid: "b".repeat(40), model: "model", workspaceRef: "repo", prefixManifestRef: "manifest",
+    prefix: { staticPrefixHash: "a".repeat(64), staticInputsRef: "inputs", promptVersion: "p", toolsetVersion: "t" },
+  } });
+  const hints: string[] = [];
+  const failure = new Error("observer offline");
+  const consumer = f.consumer({
+    routingCommit: new SqliteRoutingCommitter({ ...f.ports, cards: bridge, cardInbox: bridge, catalog: bridge }),
+    async onWakeHint(ids) {
+      assert.equal(f.db.isTransaction, false);
+      for (const id of ids) {
+        assert.equal(f.store.coordinator.getCard(id)?.queuePosition, 1);
+        assert.equal(f.store.cardInbox.listByCard(id)[0]?.status, "queued");
+        hints.push(id);
+      }
+      throw failure;
+    },
+  }, async () => ({ kind: "spawn_card", draft: { title: "Retries", brief: "Retry network" } }));
+  await consumer.start();
+  const { inboxSeq } = await consumer.enqueue(prompt("spawn", "Please retry the network request"));
+  await consumer.drain();
+  assert.deepEqual(f.errors, [failure]);
+  assert.equal(hints.length, 1);
+  assert.equal(f.ingressInbox.getBySeq(inboxSeq)?.status, "done");
+});
+
+test("unsettled wake hints leave receipt delivery and the lane free", { timeout: 3000 }, async t => {
+  const f = fixture(t);
+  f.seed();
+  const pending = gate();
+  let hints = 0;
+  const receipts: number[] = [];
+  const consumer = f.consumer({ maxNormalConcurrency: 1,
+    onWakeHint() { hints++; return pending.ready; },
+    onReceipt(event) { receipts.push(event.inboxSeq); },
+  });
+  await consumer.start();
+  try {
+    for (const id of ["first", "second"]) await consumer.enqueue(prompt(id, "go", { cardId: "a" }));
+    await consumer.drain();
+    assert.equal(hints, 2);
+    assert.deepEqual(receipts, [1, 2]);
+    assert.deepEqual(f.cardRouting.listUndelivered(), []);
+  } finally {
+    pending.release();
+    await consumer.stop();
+  }
 });

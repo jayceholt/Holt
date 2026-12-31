@@ -1,3 +1,4 @@
+import { invalidateInTx } from "./approval-store.js";
 import { SqliteSchedulingStore } from "./scheduling-store.js";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import {
@@ -155,6 +156,9 @@ export class SqliteCoordinatorStore {
       }
       const command = checked.value as Command<K>;
       const { sourceEventId, ingressFence } = command;
+      if (sourceEventId.startsWith("worker-recovery:") || sourceEventId.startsWith("worker-tool-call:")) {
+        throw new CoordinatorCommandError("invalid_command", "Reserved worker event");
+      }
       const requestHash = computeCommandRequestHash(command);
       const cached = this.attempts.lookupIdempotentResult(sourceEventId, requestHash);
       if (cached) return cached;
@@ -169,6 +173,13 @@ export class SqliteCoordinatorStore {
       }
       return { ...result, deduplicated: false };
     });
+  }
+
+  private assertNoExecutingApproval(attemptId: AttemptId) {
+    if (this.db.prepare(`SELECT 1 FROM task_approval_bindings WHERE attempt_id=? AND state='executing'
+      UNION ALL SELECT 1 FROM approval_requests WHERE attempt_id=? AND phase='started'`).get(attemptId, attemptId)) {
+      throw new CoordinatorCommandError("unknown_external_action", "An approved action is executing");
+    }
   }
 
   private active(taskId: TaskId) {
@@ -234,22 +245,6 @@ export class SqliteCoordinatorStore {
     });
   }
 
-  private retire(old: CoordinatorAttempt, status: "superseded" | "cancelled", nowMs: TimestampMs): void {
-    const { taskId, attemptId } = old;
-    const changed = this.db.prepare(`UPDATE task_attempt_schedules SET status=?,
-      slot_phase=CASE WHEN slot_phase='free' THEN 'free' ELSE 'draining' END,
-      lease_until=NULL,hot_until=NULL,updated_at=max(updated_at,?)
-      WHERE task_id=? AND attempt_id=? AND status IN ('queued','running','waiting_approval')
-      AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id=? AND current_attempt_id=?)`)
-      .run(status, nowMs, taskId, attemptId, taskId, attemptId);
-    if (!changed.changes) throw new CoordinatorCommandError("attempt_mismatch", "Attempt changed");
-    this.db.prepare("UPDATE task_attempts SET phase=?,updated_at=max(updated_at,?) WHERE attempt_id=?")
-      .run(status === "cancelled" ? "closed" : status, nowMs, attemptId);
-    this.db.prepare("DELETE FROM task_queue WHERE attempt_id=?").run(attemptId);
-    this.db.prepare("UPDATE task_approval_bindings SET state='void' WHERE attempt_id=? AND state IN ('pending','ready')")
-      .run(attemptId);
-  }
-
   private stopOld(old: CoordinatorAttempt, opts: InboxOptions): void {
     const { taskId, attemptId, nodeId, runEpoch } = old;
     if (nodeId === null || runEpoch <= 0) return;
@@ -267,11 +262,8 @@ export class SqliteCoordinatorStore {
       if (current.attemptId !== expectedAttemptId) {
         throw new CoordinatorCommandError("attempt_mismatch", "Expected attempt is no longer current");
       }
-      if (this.db.prepare("SELECT 1 FROM task_approval_bindings WHERE attempt_id=? AND state='executing'")
-        .get(expectedAttemptId)) {
-        throw new CoordinatorCommandError("unknown_external_action", "An approved action is executing");
-      }
-      this.retire(current, "superseded", nowMs);
+      this.assertNoExecutingApproval(expectedAttemptId);
+      retireAttemptInTx(this.db, current, "superseded", nowMs);
       const revision = this.db.prepare(`UPDATE task_cards SET revision=revision+1,task_kind=?,expected_horizon=?,
         scope_summary=?,acceptance_json=?,preferred_engine=?,static_prefix_hash=?,static_inputs_ref=?
         WHERE card_id=? RETURNING revision`).get(spec.taskKind, spec.expectedHorizon, scope(goal),
@@ -294,11 +286,8 @@ export class SqliteCoordinatorStore {
   cancelCard(command: Command<"cancel">, opts: InboxOptions & { agingMs?: number }) {
     return this.execute("cancel", command, opts, ({ taskId }) => {
       const { current } = this.active(taskId);
-      if (this.db.prepare("SELECT 1 FROM task_approval_bindings WHERE attempt_id=? AND state='executing'")
-        .get(current.attemptId)) {
-        throw new CoordinatorCommandError("unknown_external_action", "An approved action is executing");
-      }
-      this.retire(current, "cancelled", opts.nowMs);
+      this.assertNoExecutingApproval(current.attemptId);
+      retireAttemptInTx(this.db, current, "cancelled", opts.nowMs);
       this.db.prepare("UPDATE task_ledger SET status='cancelled',updated_at=max(updated_at,?) WHERE task_id=?")
         .run(opts.nowMs, taskId);
       const revision = this.attempts.bumpRevision(taskId);
@@ -315,4 +304,24 @@ type CommandOptions = BaseOptions & { cardInbox?: CoordinatorCardInboxTx; agingM
 
 function scope(goal: string): string {
   return Array.from(goal.trim()).slice(0, 512).join("").trimEnd();
+}
+
+export function retireAttemptInTx(db: DatabaseSync, old: CoordinatorAttempt, status: "superseded" | "cancelled", nowMs: TimestampMs): void {
+  const { taskId, attemptId } = old;
+  const changed = db.prepare(`UPDATE task_attempt_schedules SET status=?,
+    slot_phase=CASE WHEN slot_phase='free' THEN 'free' ELSE 'draining' END,
+    lease_until=NULL,hot_until=NULL,updated_at=max(updated_at,?)
+    WHERE task_id=? AND attempt_id=? AND status IN ('queued','running','waiting_approval')
+    AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id=? AND current_attempt_id=?)`)
+    .run(status, nowMs, taskId, attemptId, taskId, attemptId);
+  if (!changed.changes) throw new CoordinatorCommandError("attempt_mismatch", "Attempt changed");
+  invalidateInTx(db, taskId, attemptId, nowMs);
+  db.prepare("UPDATE worker_runs SET stop_reason=?,updated_at=max(updated_at,?) WHERE attempt_id=? AND stop_reason IS NULL")
+    .run(status, nowMs, attemptId);
+  db.prepare("UPDATE task_ledger SET run_fence=NULL WHERE task_id=?").run(taskId);
+  db.prepare("UPDATE task_attempts SET phase=?,updated_at=max(updated_at,?) WHERE attempt_id=?")
+    .run(status === "cancelled" ? "closed" : status, nowMs, attemptId);
+  db.prepare("DELETE FROM task_queue WHERE attempt_id=?").run(attemptId);
+  db.prepare("UPDATE task_approval_bindings SET state='void' WHERE attempt_id=? AND state IN ('pending','ready')")
+    .run(attemptId);
 }

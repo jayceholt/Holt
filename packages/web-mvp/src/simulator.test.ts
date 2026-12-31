@@ -217,3 +217,11 @@ test("seeded and empty message IDs cannot introduce duplicate messages", async (
   assert.equal(events.length, 0);
   assert.equal((await client.getWorkspace()).messages.length, 2);
 });
+
+test("simulator keeps the report until explicit acknowledgement", async () => {
+  const client = createSimulatorClient();
+  const id = (await client.getWorkspace()).receipts![0]!.eventId;
+  assert.equal((await client.getWorkspace()).receipts?.length, 1);
+  await client.ackReceipt(id);
+  assert.deepEqual((await client.getWorkspace()).receipts, []);
+});

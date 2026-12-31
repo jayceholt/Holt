@@ -256,3 +256,16 @@ test("archived tasks stay read-only even with stale editor selections", () => {
     assert.doesNotMatch(html, /data-action="(reassign|submitReassign)"/);
   }
 });
+
+test("reports escape text, isolate artifact navigation and distinguish null from zero", () => {
+  const s = state(task("t"));
+  s.snapshot.receipts = [{ type: "receipt.ready", eventId: "wr1." + "a".repeat(32) + ".1.1",
+    taskId: "t", attemptId: "a".repeat(32), sessionId: "s", phase: "done", outcome: "settled",
+    timestamp: 1, report: "<script>alert(1)</script>", artifactRefs: ["artifact://node/t/x"],
+    tokenUsage: { inputTokens: 0, outputTokens: null, cacheReadTokens: 2 } }];
+  const html = renderTaskPanel(s);
+  assert.match(html, /输入 0 · 输出 未知 · 缓存 2/);
+  assert.match(html, /data-action="ackReceipt"/);
+  assert.match(html, /\/artifacts\/0/);
+  assert.doesNotMatch(html, /<script>|href="artifact:/);
+});
