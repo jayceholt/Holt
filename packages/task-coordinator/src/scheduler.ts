@@ -43,7 +43,9 @@ export class TaskScheduler {
     if (!this.runtime) return { slot, started: false };
 
     const { fence, dispatch, spec, baseOid } = slot;
-    await this.runtime.start({ fence, dispatch, spec, baseOid });
+    // The durable start event remains pending for replay on a transport failure.
+    try { await this.runtime.start({ fence, dispatch, spec, baseOid }); }
+    catch { return { slot, started: false }; }
     let confirm;
     try {
       confirm = this.confirmStarted(fence);
@@ -56,10 +58,16 @@ export class TaskScheduler {
       throw error;
     }
     if (!confirm.ok) {
-      await this.runtime.stop(fence);
-      return { slot, started: false, lateStartStopped: true };
+      try {
+        if (await this.runtime.stop(fence) === "stopped") return { slot, started: false, lateStartStopped: true };
+      } catch { /* Lease sweep will enqueue a durable stop. */ }
+      return { slot, started: false };
     }
     return { slot, started: true, turnNo: confirm.turnNo, leaseUntil: confirm.leaseUntil };
+  }
+
+  dispatchAll(maxDispatches = 1000) {
+    return this.scheduleAll(maxDispatches);
   }
 
   async scheduleAll(maxDispatches = 1000): Promise<readonly ScheduleDispatchResult[]> {
