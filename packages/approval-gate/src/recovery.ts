@@ -1,5 +1,5 @@
 import type {
-  ApprovalClock, ApprovalCoordinatorPort, ApprovalExecutionStore, ApprovalRecord, ApprovalResolved,
+  TaskId, AttemptId, ApprovalClock, ApprovalCoordinatorPort, ApprovalExecutionStore, ApprovalRecord, ApprovalResolved,
   ApprovalStore, MailboxEvent, PendingApprovalCursor, ReadyApprovalCursor, TimestampMs,
 } from "@holt/contracts";
 import { APPROVAL_PUMP_BATCH_LIMIT, type ApprovalDeadlinePump } from "./deadline-pump.js";
@@ -21,6 +21,7 @@ export interface ApprovalOutboundMailboxPort {
 }
 
 export interface ApprovalRecoveryOptions {
+  readonly isAttemptLive?: (taskId: TaskId, attemptId: AttemptId) => boolean | Promise<boolean>;
   readonly approvalStore: ApprovalStore;
   readonly executionStore: ApprovalExecutionStore;
   readonly manager: ApprovalGateManager;
@@ -108,7 +109,7 @@ export class ApprovalRecovery {
     const { manager, approvalStore, executionStore, clock = Date.now, coordinator, mailbox } = this.options;
     const limit = this.batchLimit;
     for (;;) {
-      const summary = await manager.resolveDue(limit);
+      const summary = await manager.resolveDue(limit, { deferReadyReplay: true });
       report.dueProcessed += summary.processed;
       report.dueResolved += summary.resolved;
       report.dueMarkedOverdue += summary.markedOverdue;
@@ -116,18 +117,28 @@ export class ApprovalRecovery {
     }
 
     const seenStarted = new Set<string>();
+    // Live rows stay at the head of this cursorless query. Read past them on the next batch.
+    let retained = 0;
     for (;;) {
-      const records = approvalStore.listStarted(limit).filter(r => !seenStarted.has(r.approvalId));
+      const records = approvalStore.listStarted(limit + retained).filter(r => !seenStarted.has(r.approvalId));
       if (!records.length) break;
       for (const { approvalId, taskId, attemptId } of records) {
         seenStarted.add(approvalId);
+        if (await this.options.isAttemptLive?.(taskId, attemptId) ??
+            executionStore.isManagedTask?.(taskId)) {
+          retained++;
+          continue;
+        }
         if (executionStore.markStartedUncertain({ approvalId, taskId, attemptId, now: clock })) {
           report.startedMarkedUncertain++;
         }
       }
     }
 
-    function release({ approvalId, taskId, attemptId }: ApprovalRecord) {
+    const { isAttemptLive } = this.options;
+    async function release({ approvalId, taskId, attemptId }: ApprovalRecord) {
+      // Without an authoritative registry, absence of a managed session proves nothing.
+      if (await isAttemptLive?.(taskId, attemptId) ?? executionStore.isManagedTask?.(taskId)) return "retained";
       const binding = executionStore.getRunBinding(taskId);
       return binding && binding.attemptId === attemptId && binding.status === "waiting_approval" &&
         binding.runFence !== null && executionStore.releaseHotGrace({
@@ -142,7 +153,7 @@ export class ApprovalRecovery {
         limit, approvalStore.listPending.bind(approvalStore), r => r.approvalId,
         ({ expiresAt, approvalId }) => ({ expiresAt, approvalId }),
       )) {
-        if (release(record)) report.pendingFencesReleased++;
+        if (await release(record) === true) report.pendingFencesReleased++;
       }
     }
     for (const record of scan<ApprovalRecord, ReadyApprovalCursor>(
@@ -150,8 +161,9 @@ export class ApprovalRecovery {
       ({ decidedAt, approvalId }) => decidedAt === null ? undefined : { decidedAt, approvalId },
     )) {
       try {
-        if (release(record)) report.readyFencesReleased++;
-        await coordinator.onApprovalResolved(signal(record));
+        const released = await release(record);
+        if (released === true) report.readyFencesReleased++;
+        await coordinator.onApprovalResolved(signal(record), { preserveOwner: released === "retained" });
         report.readyReplayed++;
       } catch (error) {
         this.reportError("ready_replay", error);

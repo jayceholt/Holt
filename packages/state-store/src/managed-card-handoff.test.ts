@@ -1,3 +1,4 @@
+import { id, human } from "./testing/fixture.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -7,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { initDataDir } from "@holt/bootstrap";
 import { workerReceiptId } from "@holt/contracts";
-import { SqliteCoordinatorCardInboxTx, HoltStateStore, SqliteCardRoutingTxBridge } from "./index.js";
+import { SqliteApprovalStore, SqliteCoordinatorCardInboxTx, HoltStateStore, SqliteCardRoutingTxBridge } from "./index.js";
 
 const scope = { spaceId: "s", principalId: "p", channel: "cli", conversationKey: "c" } as const;
 const plan = { baseOid: "b".repeat(40), model: "model", workspaceRef: "repo", prefixManifestRef: "manifest",
@@ -183,18 +184,31 @@ test("old run cannot mark a reused claim token acted or settle the next epoch", 
   const { token } = claimed;
   assert.equal(cardInbox.abandonUnstarted(token, 11), false);
   assert.equal(cardInbox.beginApply(token, 11), false);
-  scheduling.markDrainingForSessionLost(first.fence, 12);
   const tx = new SqliteCoordinatorCardInboxTx(db);
-  scheduling.confirmStopped(first.fence, 13, { cardInbox: tx });
+  const key = { taskId: "A", attemptId: first.fence.attemptId, approvalId: id(1) };
+  assert.equal(new SqliteApprovalStore(db, { hotGraceMs: 1 }).createRequest({ ...key, binding: first, now: () => 12, runFence: first.approvalRunFence, nowMs: 12,
+    toolCallId: "call", toolName: "write", riskLevel: "L2_EXTERNAL_WRITE", timeoutPolicy: "auto_cancel",
+    proposalHash: "a".repeat(64), proposal: { args: {}, rewritten: false, toolRevision: "1",
+      policyRevision: "1", effectScope: "repo", proposedAction: "write", impactSummary: "change" } }).kind, "created");
+  assert.ok(store.approvalExecution.releaseHotGrace({ ...key, expectedFence: first.approvalRunFence,
+    now: () => 13 }));
+  assert.ok(scheduling.confirmStopped(first.fence, 13, { cardInbox: tx }).ok);
+  assert.equal(store.approvals.resolve(human(key.approvalId, 13)).kind, "applied");
+  assert.equal(store.approvalExecution.enqueueColdResume({ ...key, now: () => 14 }).kind, "queued");
   const { fence, gateFence } = scheduling.reserveNextSlot(14)!;
   assert.equal(fence.attemptId, first.fence.attemptId);
-  assert.ok(fence.runEpoch > first.fence.runEpoch);
+  assert.equal(fence.runEpoch, 2);
   assert.ok(gateFence);
   assert.equal(db.prepare("SELECT gate_fence FROM worker_runs WHERE attempt_id=? AND run_epoch=?")
     .get(fence.attemptId, fence.runEpoch)?.gate_fence, gateFence);
   const result = scheduling.confirmStarted(fence, 15, 100, worker);
   assert.ok(result.ok);
-  const second = { fence, turnNo: result.turnNo, approvalRunFence: gateFence! };
+  assert.ok(store.approvalExecution.claimApprovedExecution({ ...key, path: "cold",
+    binding: { fence, approvalRunFence: gateFence, turnNo: result.turnNo },
+    nextFence: gateFence, now: () => 15 }).ok);
+  assert.ok(store.approvalExecution.completeApprovedExecution({ ...key, runFence: gateFence,
+    result: { ok: true }, now: () => 15 }));
+  const second = { fence, turnNo: result.turnNo, approvalRunFence: gateFence };
   const current = cardInbox.claimNextFenced(second, "pi", () => {
     assert.ok(db.isTransaction);
     return 16;

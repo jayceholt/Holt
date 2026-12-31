@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { closeManagedAttempt, hasLegacyApproval, isManagedTask, publishApprovalChange } from "./managed-approval.js";
 import { types } from "node:util";
 import type {
   ApprovalCallKey, ApprovalClock, ApprovalOverdueEvent, ApprovalRecord, ApprovalRequestedEvent,
@@ -182,7 +183,12 @@ function recordToResolved(r: ApprovalRecord): ApprovalResolved {
 }
 
 export class SqliteApprovalStore implements ApprovalStore {
-  constructor(private readonly db: DatabaseSync) { registerDbOwner(this, db); }
+  readonly hotGraceMs: number;
+  constructor(private readonly db: DatabaseSync, options?: { readonly hotGraceMs?: number }) {
+    this.hotGraceMs = options?.hotGraceMs ?? 60_000;
+    if (!Number.isSafeInteger(this.hotGraceMs) || this.hotGraceMs < 1) throw new RangeError("Invalid hot grace");
+    registerDbOwner(this, db);
+  }
 
   get(approvalId: string): ApprovalRecord | undefined {
     const row = this.db.prepare(`SELECT ${columns} FROM approval_requests WHERE approval_id = ?`)
@@ -204,7 +210,7 @@ export class SqliteApprovalStore implements ApprovalStore {
 
   createRequest(input: CreateApprovalInput): CreateApprovalResult {
     const { approvalId, runFence, taskId, attemptId, toolCallId, toolName, riskLevel,
-      timeoutPolicy, proposalHash, nowMs } = input;
+      timeoutPolicy, proposalHash, binding } = input;
     clean(approvalId, 36);
     clean(runFence, 36);
     for (const value of [taskId, attemptId, toolCallId, toolName]) clean(value);
@@ -214,10 +220,26 @@ export class SqliteApprovalStore implements ApprovalStore {
         typeof proposalHash !== "string" || !/^[0-9a-f]{64}$/.test(proposalHash)) {
       throw new RangeError("Invalid approval risk, policy or proposal hash");
     }
-    const expiresAt = timestamp(timestamp(nowMs) + APPROVAL_TTL_MS);
+
     const proposalJson = objectJson(input.proposal);
     const proposal = readProposal(proposalJson);
     return inImmediateTx<CreateApprovalResult>(this.db, () => {
+      const managed = isManagedTask(this.db, taskId);
+      const nowMs = timestamp(managed ? (input.now ?? Date.now)() : input.nowMs);
+      const expiresAt = timestamp(nowMs + APPROVAL_TTL_MS);
+      if (hasLegacyApproval(this.db, attemptId)) return { kind: "conflict", reason: "Active legacy approval" };
+      if (managed && (!binding || binding.fence.taskId !== taskId || binding.fence.attemptId !== attemptId ||
+          binding.approvalRunFence !== runFence || !this.db.prepare(`SELECT 1 FROM task_attempt_schedules a
+          JOIN worker_runs r USING(attempt_id,run_epoch) JOIN task_ledger l ON l.task_id=a.task_id
+          JOIN task_card_schedules c ON c.current_attempt_id=a.attempt_id AND c.task_id=a.task_id
+          JOIN task_attempts p ON p.attempt_id=a.attempt_id AND p.phase='ready'
+          WHERE a.task_id=? AND a.attempt_id=? AND a.node_id=? AND a.run_epoch=? AND a.turn_no=?
+            AND a.slot_phase='held' AND a.lease_until>? AND a.status IN ('running','waiting_approval')
+            AND l.active_attempt_id=a.attempt_id AND l.status=a.status AND l.run_fence=r.gate_fence
+            AND r.gate_fence=? AND r.stop_reason IS NULL`).get(taskId, attemptId, binding.fence.nodeId,
+              binding.fence.runEpoch, binding.turnNo, nowMs, runFence))) {
+        return { kind: "unavailable", reason: "Stale managed binding" };
+      }
       const existing = this.getByCallKey({ taskId, attemptId, toolCallId });
       if (existing) {
         return existing.proposalHash === proposalHash && existing.toolName === toolName &&
@@ -229,10 +251,22 @@ export class SqliteApprovalStore implements ApprovalStore {
           AND phase IN ('pending','ready','started')`).get(taskId)) {
         return { kind: "conflict", reason: "Task already has an active blocking approval" };
       }
+      if (managed && !this.db.prepare(`UPDATE task_attempt_schedules
+        SET status='waiting_approval',hot_until=?,updated_at=max(updated_at,?)
+        WHERE task_id=? AND attempt_id=? AND status='running' AND slot_phase='held' AND lease_until>?
+          AND EXISTS (SELECT 1 FROM task_card_schedules c JOIN worker_runs r ON r.attempt_id=c.current_attempt_id
+            JOIN task_ledger t ON t.task_id=c.task_id AND t.active_attempt_id=c.current_attempt_id
+            WHERE c.task_id=task_attempt_schedules.task_id AND c.current_attempt_id=task_attempt_schedules.attempt_id
+              AND r.run_epoch=task_attempt_schedules.run_epoch AND r.gate_fence=? AND r.stop_reason IS NULL
+              AND t.status='running' AND t.run_fence=r.gate_fence)
+        RETURNING attempt_id`).get(timestamp(nowMs + this.hotGraceMs), nowMs, taskId, attemptId, nowMs, runFence)) {
+        return { kind: "unavailable", reason: "Managed attempt is not held with an active worker run" };
+      }
       const task = this.db.prepare(`UPDATE task_ledger SET status = 'waiting_approval',
         updated_at = MAX(updated_at, ?) WHERE task_id = ? AND status = 'running'
         AND active_attempt_id = ? AND run_fence = ? RETURNING session_id, node_id`)
         .get(nowMs, taskId, attemptId, runFence);
+      if (managed && !task) throw new Error("Managed ledger conflict");
       if (!task) return { kind: "unavailable", reason: "Task is not running with the expected attempt and run fence" };
       const record = decodeRecord(this.db.prepare(`INSERT INTO approval_requests
         (approval_id, task_id, attempt_id, tool_call_id, session_id, node_id, tool_name, risk_level,
@@ -240,6 +274,7 @@ export class SqliteApprovalStore implements ApprovalStore {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending') RETURNING ${columns}`)
         .get(approvalId, taskId, attemptId, toolCallId, task.session_id!, task.node_id!, toolName,
           riskLevel, proposalJson, proposalHash, nowMs, expiresAt, timeoutPolicy)!);
+      if (managed) publishApprovalChange(this.db, taskId, nowMs);
       emit(this.db, record, { type: "approval.requested", ...identity(record), nodeId: record.nodeId,
         riskLevel, toolName, actionSummary: proposal.proposedAction, details: proposal.impactSummary,
         timeoutPolicy, expiresAt, timestamp: nowMs });
@@ -270,6 +305,9 @@ export class SqliteApprovalStore implements ApprovalStore {
         WHERE task_id = ? AND active_attempt_id = ? AND status = 'waiting_approval' RETURNING task_id`)
         .get(nowMs, record.taskId, record.attemptId);
       if (!cancelled) throw new Error("Approval cancellation lost its waiting task");
+      if (isManagedTask(this.db, record.taskId)) {
+        closeManagedAttempt(this.db, record.taskId, record.attemptId, nowMs, "cancelled", true);
+      }
     }
     emitResolved(this.db, record);
     return recordToResolved(record);
