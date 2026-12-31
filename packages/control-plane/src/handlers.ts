@@ -4,13 +4,13 @@ import { types } from "node:util";
 import type { ControlEventInput, CardMessageId, CardMessageRequest, ChatRequest, CommandResult, PickRequest, InboundEnvelope,
   IngressAccepted, PostedResult, RerouteResult } from "@holt/contracts";
 import { normalizeWebPrompt } from "@holt/ingress-adapter";
-import { deriveIngressRoutingMeta } from "@holt/router";
+import { checkCardDuplicate, deriveIngressRoutingMeta } from "@holt/router";
 import { computeCommandRequestHash, inImmediateTx, SqliteCardRoutingTxBridge } from "@holt/state-store";
 import { check, fail } from "./errors.js";
 import type { Command } from "./http-router.js";
-import type { CommandContext, ControlPlaneOptions, Principal } from "./ports.js";
+import type { CommandContext, ControlPlaneDomainPorts, ControlPlaneOptions, Principal } from "./ports.js";
 import { EventBridge } from "./event-bridge.js";
-import { attemptView, cardView, inboxView, report, scopeFor, visible } from "./workspace.js";
+import { attemptView, cardView, inboxView, report, scopeFor, visible, mayCreate } from "./workspace.js";
 
 type SavedPick = { choiceId: string; posted: PostedResult };
 
@@ -35,7 +35,7 @@ function enqueue(ctx: CommandContext, key: string, body: ChatRequest | CardMessa
     meta = deriveIngressRoutingMeta(payload);
   } catch { fail("INVALID_REQUEST"); }
   const { record, deduplicated } = store.ingressInbox.enqueueInTx({
-    ...meta, category: "prompt", payload: { ...payload }, createdAt: now,
+    ...meta, category: "prompt", payload: { ...payload, auth: { principalId: principal.principalId, actorId: principal.actorId, scopes: [...principal.scopes] } }, createdAt: now,
   });
   // A committed V1 ingress always has a replay. Never adopt an unrelated source collision.
   if (deduplicated) fail("IDEMPOTENCY_CONFLICT");
@@ -70,13 +70,32 @@ function pick(options: ControlPlaneOptions, ctx: CommandContext, body: PickReque
     sessionId = pending.scopeKey;
     const scope = scopeFor(sessionId);
     if (!scope || scope.principalId !== principal.principalId || scope.channel !== envelope.channel ||
-        scope.conversationKey !== envelope.conversationKey || !visible(options, principal, cardId)) fail("FORBIDDEN");
+        scope.conversationKey !== envelope.conversationKey) fail("FORBIDDEN");
     const selected = pending.choices.find(c => c.cardId === cardId);
-    if (!selected || !store.cardRouting.pick(inboxSeq, scope, inboxSeq, cardId, now)) fail("VERSION_CONFLICT");
+    if (!selected) fail("VERSION_CONFLICT");
+    if (!(selected.kind === "create" ? mayCreate(options, principal, scope, cardId) : visible(options, principal, cardId)))
+      fail("FORBIDDEN");
+    if (!store.cardRouting.pick(inboxSeq, scope, inboxSeq, cardId, now)) fail("VERSION_CONFLICT");
     const tx = bridge.forTxScope(scope);
     if (selected.kind === "create") {
       if (store.tasks.get(cardId)) fail("VERSION_CONFLICT");
+      const allowed = ({ cardId: id }: { cardId: string }) =>
+        visible(options, principal, id) && !options.domain?.isArchived?.(id);
+      const current = checkCardDuplicate({ scope, draft: selected.draft, nowMs: now, allocateCardId: () => cardId,
+        catalog: { listActive: s => bridge.listActive(s).filter(allowed),
+          listRecentHistory: (s, since) => bridge.listRecentHistory(s, since).filter(allowed),
+          getVisible(s, id) {
+            const card = bridge.getVisible(s, id);
+            return card && allowed(card) ? card : undefined;
+          } } });
+      if (current.kind === "possible_duplicate" && current.choices.some(c => {
+        if (c.kind === "create") return false;
+        const old = pending.choices.find(item => item.cardId === c.cardId);
+        return old ? old.kind !== c.kind || old.revision !== c.revision :
+          store.tasks.get(c.cardId)!.updatedAt >= pending.createdAt;
+      })) fail("VERSION_CONFLICT");
       const target = tx.create(cardId, selected.draft, "interactive", inboxSeq);
+      store.db.prepare("UPDATE task_ledger SET goal=? WHERE task_id=?").run(envelope.text, cardId);
       tx.append(target, input);
       createdCard = true;
     } else {
@@ -89,6 +108,9 @@ function pick(options: ControlPlaneOptions, ctx: CommandContext, body: PickReque
     }
   } else {
     const card = available(options, principal, cardId);
+    // Old generated IDs without a revision cannot authorize a delivery after upgrade.
+    if (choiceId === "choice-" + inboxSeq || (choiceId.startsWith("choice-" + inboxSeq + "-r") &&
+        choiceId !== "choice-" + inboxSeq + "-r" + card.revision)) fail("VERSION_CONFLICT");
     sessionId = card.sessionId;
     bridge.append(card, input);
   }
@@ -101,7 +123,7 @@ function pick(options: ControlPlaneOptions, ctx: CommandContext, body: PickReque
 }
 
 function apply(options: ControlPlaneOptions, ctx: CommandContext, key: string, command: Command,
-  updates: ControlEventInput[]): CommandResult | SavedPick {
+  updates: ControlEventInput[], preparedDecision?: ControlPlaneDomainPorts["decide"]): CommandResult | SavedPick {
   const { store, principal, now, id } = ctx;
   const { domain } = options;
   const { op, body } = command;
@@ -114,8 +136,15 @@ function apply(options: ControlPlaneOptions, ctx: CommandContext, key: string, c
     case "ack": {
       const event = store.mailbox.get(id) ?? fail("NOT_FOUND");
       const view = report(event);
-      if (!view || !visible(options, principal, event.taskId)) fail("FORBIDDEN");
+      if (!view || (event.payload.ownerPrincipalId !== undefined && event.payload.ownerPrincipalId !== principal.principalId) ||
+          !visible(options, principal, event.taskId)) fail("FORBIDDEN");
       if (!event.consumed) {
+        const receipt = event.payload.receiptId;
+        if (typeof receipt === "string" && id === "report-" + receipt) {
+          const task = store.tasks.get(event.taskId) ?? fail("NOT_FOUND");
+          if (store.workerReceipts.ackReceiptInTx({ eventId: receipt, actorId: principal.actorId,
+            authorizedSessionId: task.sessionId, now }).kind === "forbidden_or_not_ready") fail("VERSION_CONFLICT");
+        }
         if (!store.mailbox.ack(id)) fail("VERSION_CONFLICT");
         updates.push({ type: "mailbox.report", data: { ...view, consumed: true } });
       }
@@ -142,7 +171,7 @@ function apply(options: ControlPlaneOptions, ctx: CommandContext, key: string, c
         replacement } satisfies RerouteResult;
     }
     case "decide": {
-      const decide = domain?.decide ?? fail("UNAVAILABLE");
+      const decide = preparedDecision ?? (options.requireApprovalGate ? undefined : domain?.decide) ?? fail("UNAVAILABLE");
       if (types.isAsyncFunction(decide)) fail("UNAVAILABLE");
       const approval = store.approvals.get(id) ?? fail("NOT_FOUND");
       if (!visible(options, principal, approval.taskId)) fail("FORBIDDEN");
@@ -166,20 +195,74 @@ function apply(options: ControlPlaneOptions, ctx: CommandContext, key: string, c
   }
 }
 
-export function execute(options: ControlPlaneOptions, principal: Principal, route: {
+export async function execute(options: ControlPlaneOptions, principal: Principal, route: {
   id: string; canonicalPath: string;
 }, key: string, command: Command) {
   const { store } = options;
   let requestHash: string;
   try { requestHash = computeCommandRequestHash({ method: "POST", canonicalPath: route.canonicalPath, normalizedBody: command.body }); }
   catch { fail("INVALID_REQUEST"); }
+  let preparedDecision: ControlPlaneDomainPorts["decide"];
+  let afterCommit: (() => Promise<void>) | undefined;
+  if (command.op === "decide" && options.approvalGate) {
+    const prepared = await options.approvalGate.prepareDecision({
+      authenticatedActorId: principal.actorId,
+      request: { ...command.body, approvalId: route.id, decidedBy: principal.actorId, decidedAt: Date.now() },
+    }, store.approvals);
+    if (prepared.kind === "unavailable") fail("FORBIDDEN");
+    if (prepared.kind === "invalid") fail("INVALID_REQUEST");
+    preparedDecision = (ctx, body) => {
+      const result = prepared.commit();
+      afterCommit = prepared.afterCommit;
+      if (result.kind === "invalid") fail("INVALID_REQUEST");
+      if (result.kind !== "applied" && result.kind !== "expired") fail("VERSION_CONFLICT");
+      const { taskId, attemptId, decidedAt } = result.resolution;
+      const ref = { approvalId: ctx.id, cardId: taskId, attemptId, resolvedAt: decidedAt, revision: 2 };
+      return result.kind === "expired" ? { ...ref, outcome: "expired" } :
+        { ...ref, outcome: "decided", decision: body.decision, decidedBy: body.decidedBy,
+          ...(body.reason === undefined ? {} : { reason: body.reason }) };
+    };
+  }
   const updates: ControlEventInput[] = [];
   const saved = inImmediateTx(store.db, () => {
     const now = Date.now();
-    return store.controlCommands.executeInTx({
+    const entry = store.controlCommands.executeInTx({
       actorId: principal.actorId, requestKey: key, requestHash, now,
-      apply: () => apply(options, { store, principal, now, id: route.id }, key, command, updates),
+      apply: () => apply(options, { store, principal, now, id: route.id }, key, command, updates, preparedDecision),
     });
+    if (entry.replayed) {
+      // Recheck access against current resources without repeating CAS or pending-state checks.
+      const result = entry.response;
+      const requireCard = (id: string) => {
+        if (!store.tasks.get(id)) fail("NOT_FOUND");
+        if (!visible(options, principal, id)) fail("FORBIDDEN");
+      };
+      const requireSender = (seq: number) => {
+        const original = store.ingressInbox.getBySeq(seq) ?? fail("NOT_FOUND");
+        if ((original.payload.envelope as InboundEnvelope)?.senderId !== principal.principalId) fail("FORBIDDEN");
+      };
+      if ("accepted" in result) {
+        requireSender(result.inboxSeq);
+        if (route.id) requireCard(route.id);
+      } else if ("posted" in result) {
+        requireCard(result.posted.cardId);
+        const message = store.cardInbox.getVersioned(Number(result.posted.messageId)) ?? fail("NOT_FOUND");
+        requireSender(message.record.ingressSeq);
+      } else if ("approvalId" in result) {
+        if (!preparedDecision && (options.requireApprovalGate || !options.domain?.decide)) fail("FORBIDDEN");
+        const approval = store.approvals.get(route.id) ?? fail("NOT_FOUND");
+        requireCard(approval.taskId);
+      } else if ("mailboxId" in result) {
+        const event = store.mailbox.get(route.id) ?? fail("NOT_FOUND");
+        if (event.payload.ownerPrincipalId !== undefined && event.payload.ownerPrincipalId !== principal.principalId)
+          fail("FORBIDDEN");
+        requireCard(event.taskId);
+      } else if ("previous" in result) {
+        requireCard(result.previous.cardId);
+        requireCard(result.replacement.cardId);
+      } else requireCard(result.cardId);
+    }
+    return entry;
   });
   const result = saved.response;
   if (!saved.replayed && options.dispatcher) {
@@ -217,5 +300,7 @@ export function execute(options: ControlPlaneOptions, principal: Principal, rout
       catch { /* The committed pending row remains available for recovery. */ }
     });
   }
+  if (!saved.replayed) await afterCommit?.();
+  else if (command.op === "decide") await options.approvalGate?.replayReady(route.id, store.approvals);
   return "posted" in result ? result.posted : result;
 }

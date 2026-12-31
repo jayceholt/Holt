@@ -8,6 +8,8 @@
     "src/**/*.ts"
   ],
   "references": [
+    { "path": "../approval-gate" },
+    { "path": "../mailbox-relay" },
     {
       "path": "../contracts"
     },

@@ -76,6 +76,7 @@ test("HTTP guardrails, strict DTOs and oversized chunked request before EOF", { 
 
 test("stop intent is replayed before CAS, other runtime commands fail closed", () => {
   let db: DatabaseSync;
+  let allowed = true;
   return fixture(async ({ store, client }) => {
     cards(store);
     db = store.db;
@@ -83,6 +84,9 @@ test("stop intent is replayed before CAS, other runtime commands fail closed", (
     const card = await client.stop("A", pre, "stop");
     assert.equal(card.revision, 2);
     assert.deepEqual(await client.stop("A", pre, "stop"), card);
+    allowed = false;
+    await assert.rejects(client.stop("A", pre, "stop"), error(403));
+    allowed = true;
     await assert.rejects(client.stop("A", pre), error(409, "VERSION_CONFLICT", 2));
     assert.equal(store.tasks.get("A")?.status, "queued");
     const snapshot = await client.workspace();
@@ -96,6 +100,7 @@ test("stop intent is replayed before CAS, other runtime commands fail closed", (
     const msg = await client.cardMessage("A", { text: "hello" });
     assert.equal(store.ingressInbox.getBySeq(msg.inboxSeq)?.laneKey, "card:A");
   }, { domain: {
+    canAccessCard: () => allowed,
     stop({ id }, input) {
       assert.ok(db.isTransaction);
       db.prepare("INSERT INTO intents VALUES (?)").run(input.expectedAttemptId);

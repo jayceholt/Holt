@@ -1,4 +1,4 @@
-import type { AttentionLevel, ControlEventInput, ControlEventSink, InboundEnvelope } from "@holt/contracts";
+import type { AttentionLevel, ControlEventInput, ControlEventSink, IngressInboxRecord, InboundEnvelope } from "@holt/contracts";
 import type { HoltStateStore } from "@holt/state-store";
 import type { EventDispatcher, Publication, Visibility } from "./event-dispatcher.js";
 import { scopeFor } from "./workspace.js";
@@ -24,12 +24,14 @@ export class EventBridge implements ControlEventSink {
 
   // Projection and publication are both fallible after commit. The dispatcher
   // rolls its epoch on write errors, so only projection needs recovery here.
-  committed(project: () => ControlEventInput[]) {
+  committed(project: () => ControlEventInput[], ingress?: IngressInboxRecord) {
     let batch: Publication[];
     try {
       batch = [];
       for (const event of project()) {
-        const owner = this.owner(event);
+        const sender = (ingress?.payload.envelope as InboundEnvelope | undefined)?.senderId;
+        const owner = sender && "cardId" in event.data
+          ? { principalId: sender, cardId: event.data.cardId } : this.owner(event);
         if (owner) batch.push({ event, ...owner, attention: this.attention?.(event) });
       }
     } catch {
