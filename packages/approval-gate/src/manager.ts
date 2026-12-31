@@ -246,7 +246,10 @@ export class ApprovalGateManager implements WorkerPreToolPort {
     const { store, coordinator } = this.options;
     let due;
     try {
-      due = store.listDuePending(this.clock(), limit);
+      const now = this.clock();
+      const nextAt = store.nextDueExpiresAt();
+      if (nextAt === undefined || nextAt > now) return { processed: 0, resolved: 0, markedOverdue: 0, nextAt };
+      due = store.listDuePending(now, limit);
     } catch {
       throw new Error("Approval sweep failed");
     }

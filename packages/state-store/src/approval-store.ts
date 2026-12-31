@@ -4,7 +4,7 @@ import type {
   ApprovalCallKey, ApprovalClock, ApprovalOverdueEvent, ApprovalRecord, ApprovalRequestedEvent,
   ApprovalResolution, ApprovalResolved, ApprovalResolvedEvent, ApprovalStore, AttemptId,
   CreateApprovalInput, CreateApprovalResult, DueApprovalItem, MarkOverdueResult,
-  ResolveApprovalInput, SubmitApprovalResult, TaskId, TimestampMs,
+  PendingApprovalCursor, ReadyApprovalCursor, ResolveApprovalInput, SubmitApprovalResult, TaskId, TimestampMs,
 } from "@holt/contracts";
 import { checkTimestamp, parseJson, sqliteText } from "./sqlite.js";
 import { inImmediateTx, registerDbOwner } from "./transaction.js";
@@ -344,7 +344,26 @@ export class SqliteApprovalStore implements ApprovalStore {
       AND overdue_at IS NULL ORDER BY expires_at, approval_id LIMIT 1`).get()?.expires_at as number | undefined;
   }
 
-  listReady(limit = DEFAULT_QUERY_LIMIT): readonly ApprovalRecord[] {
+  listPending(limit = DEFAULT_QUERY_LIMIT, after?: PendingApprovalCursor): readonly ApprovalRecord[] {
+    if (after) {
+      const at = timestamp(after.expiresAt);
+      const id = clean(after.approvalId, 36);
+      return this.db.prepare(`SELECT ${columns} FROM approval_requests WHERE phase = 'pending'
+        AND (expires_at > ? OR (expires_at = ? AND approval_id > ?))
+        ORDER BY expires_at, approval_id LIMIT ?`).all(at, at, id, queryLimit(limit)).map(decodeRecord);
+    }
+    return this.db.prepare(`SELECT ${columns} FROM approval_requests WHERE phase = 'pending'
+      ORDER BY expires_at, approval_id LIMIT ?`).all(queryLimit(limit)).map(decodeRecord);
+  }
+
+  listReady(limit = DEFAULT_QUERY_LIMIT, after?: ReadyApprovalCursor): readonly ApprovalRecord[] {
+    if (after) {
+      const at = timestamp(after.decidedAt);
+      const id = clean(after.approvalId, 36);
+      return this.db.prepare(`SELECT ${columns} FROM approval_requests WHERE phase = 'ready'
+        AND (decided_at > ? OR (decided_at = ? AND approval_id > ?))
+        ORDER BY decided_at, approval_id LIMIT ?`).all(at, at, id, queryLimit(limit)).map(decodeRecord);
+    }
     return this.db.prepare(`SELECT ${columns} FROM approval_requests WHERE phase = 'ready'
       ORDER BY decided_at, approval_id LIMIT ?`).all(queryLimit(limit)).map(decodeRecord);
   }

@@ -1,45 +1,10 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test, type TestContext } from "node:test";
-import { initDataDir } from "@holt/bootstrap";
-import type { CreateApprovalInput, ResolveApprovalInput, ToolArgs } from "@holt/contracts";
+import { test } from "node:test";
+import type { ResolveApprovalInput, ToolArgs } from "@holt/contracts";
 import { HoltStateStore, inImmediateTx } from "./index.js";
-
-const expiry = 86_400_010;
-const id = (n: number) => String(n).padStart(36, "0");
-const human = (approvalId = id(1), time = 11) =>
-  ({ approvalId, source: "human", actorId: "alice", decision: "approve", now: () => time } as const);
-const timeout = { approvalId: id(1), source: "timeout", actorId: "system:timeout",
-  decision: "auto_cancel", now: () => expiry } as const;
-
-function setup(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "holt-approval-"));
-  const file = initDataDir(root).paths.dbFile;
-  const store = HoltStateStore.open(file);
-  const { db, approvals: a } = store;
-  t.after(() => {
-    store.close();
-    rmSync(root, { recursive: true, force: true });
-  });
-  function seed(n = 1, timeoutPolicy: CreateApprovalInput["timeoutPolicy"] = "auto_cancel", nowMs = 10): CreateApprovalInput {
-    const taskId = "task" + n;
-    store.tasks.create({ taskId, nodeId: "local", sessionId: "session", engine: "pi", goal: "test",
-      constraints: [], workspaceRef: "repo", memoryHints: [], createdAt: 1 });
-    db.prepare(`UPDATE task_ledger SET status = 'running', active_attempt_id = 'attempt',
-      run_fence = ? WHERE task_id = ?`).run(id(0), taskId);
-    return { taskId, approvalId: id(n), attemptId: "attempt", runFence: id(0), toolCallId: "call",
-      toolName: "write", riskLevel: "L2_EXTERNAL_WRITE", timeoutPolicy, nowMs, proposalHash: "a".repeat(64),
-      proposal: { args: { secret: "private" }, rewritten: false, toolRevision: "1", policyRevision: "1",
-        effectScope: "repo", proposedAction: "write file", impactSummary: "changes repo" } };
-  }
-  const events = () => db.prepare("SELECT * FROM mailbox_events ORDER BY created_at, event_id").all();
-  const task = () => db.prepare("SELECT * FROM task_ledger WHERE task_id = 'task1'").get()!;
-  return { a, db, seed, task, events, file };
-}
+import { expiry, id, human, timeout, setup } from "./testing/fixture.js";
 
 if (process.argv[2] === "approval-lock") {
   const store = HoltStateStore.open(process.argv[3]!);
