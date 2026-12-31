@@ -7,3 +7,5 @@ export {
   type RedactSecretsResult,
 } from "./secret-guard.js";
 export { initDataDir, type InitDataResult } from "./init-data.js";
+export { TASK_CARD_SCHEMA_DDL, installTaskCardContractChecks, verifyTaskCardSchema } from "./task-card-schema.js";
+export { tokenizeSql, type SqlToken } from "./sql-tokens.js";

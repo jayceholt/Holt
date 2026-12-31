@@ -76,6 +76,8 @@ test("dispatch codes determine phase and preserve error identity", () => {
     DUPLICATE_HANDLER: "config",
     DUPLICATE_GUARD: "config",
     INVALID_MESSAGE: "ingress",
+    INBOX_ENQUEUE_FAILED: "enqueue",
+    INBOX_NOT_ACCEPTING: "enqueue",
     UNSUPPORTED_CATEGORY: "dispatch",
     HANDLER_FAILED: "handler",
   };

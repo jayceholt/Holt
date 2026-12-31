@@ -403,18 +403,22 @@ describe("secret-guard", () => {
 });
 
 describe("initDataDir", () => {
-  it("creates directories, starter markdown, WAL sqlite schema, migration v1, and local node idempotently", () => {
+  it("creates directories, starter markdown, WAL sqlite schema, migrations, and local node idempotently", () => {
     const rootDir = createTempDir("pa-bootstrap-init-");
     const first = initDataDir(rootDir);
 
     assert.equal(first.dbInitialized, true);
     assert.equal(first.walMode, "wal");
     assert.deepEqual(first.tables, [
+      "card_inbox",
       "eval_traces",
+      "ingress_inbox",
       "mailbox_events",
       "nodes",
       "route_entries",
       "schema_migrations",
+      "task_attempts",
+      "task_cards",
       "task_ledger",
     ]);
 
@@ -438,7 +442,7 @@ describe("initDataDir", () => {
     ].sort());
     assert.deepEqual(first.existingFiles, []);
 
-    // Verify seeded migration v1 and default local node, then customize state.
+    // Verify seeded migrations and default local node, then customize state.
     assert.match(fs.readFileSync(first.paths.soulFile, "utf8"), /^# SOUL\.md\r?\n/);
     assert.match(fs.readFileSync(first.paths.userFile, "utf8"), /^# USER\.md\r?\n/);
     const customSoul = "# Custom Soul\nPreserved across re-init.\n";
@@ -454,11 +458,13 @@ describe("initDataDir", () => {
       assert.equal(persistedJournal?.journal_mode?.toLowerCase(), "wal");
 
       const migrations = db
-        .prepare("SELECT version, name FROM schema_migrations")
+        .prepare("SELECT version, name FROM schema_migrations ORDER BY version")
         .all() as Array<{ version: number; name: string }>;
-      assert.equal(migrations.length, 1);
+      assert.equal(migrations.length, 3);
       assert.equal(migrations[0]?.version, 1);
       assert.equal(migrations[0]?.name, "phase0_initial_schema");
+      assert.equal(migrations[1]?.version, 2);
+      assert.equal(migrations[1]?.name, "ingress_inbox_schema");
 
       const expectedOs =
         process.platform === "win32"
@@ -531,7 +537,7 @@ describe("initDataDir", () => {
       const saved = dbAfter.prepare("SELECT label,last_heartbeat_at FROM nodes WHERE node_id='local'").get();
       assert.equal(saved?.label, "Customized");
       assert.equal(saved?.last_heartbeat_at, 42);
-      assert.equal(dbAfter.prepare("SELECT count(*) AS n FROM schema_migrations").get()?.n, 1);
+      assert.equal(dbAfter.prepare("SELECT count(*) AS n FROM schema_migrations").get()?.n, 3);
       const nodeCount = dbAfter
         .prepare("SELECT COUNT(*) AS cnt FROM nodes WHERE node_id = ?")
         .get("local") as { cnt: number };
@@ -593,6 +599,228 @@ describe("initDataDir", () => {
     }
   });
 
+  it("upgrades phase-0 data idempotently and rejects a conflicting version 2", () => {
+    const root = createTempDir("pa-upgrade-");
+    const { paths } = initDataDir(root);
+    const db = new DatabaseSync(paths.dbFile);
+    try {
+      // Restore the phase-0 schema and add a user-owned row.
+      db.exec(`
+        DROP TABLE ingress_inbox;
+        DELETE FROM schema_migrations WHERE version = 2;
+        INSERT INTO nodes VALUES ('custom','Saved','linux','offline','["pi"]','[]',42);
+      `);
+      assert.ok(initDataDir(root).tables.includes("ingress_inbox"));
+      db.exec(`INSERT INTO ingress_inbox(source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
+        VALUES ('saved','lane','fast','command','{}',1,1)`);
+      initDataDir(root);
+      assert.deepEqual(db.prepare("SELECT name FROM schema_migrations ORDER BY version").all()
+        .map((row) => row.name), ["phase0_initial_schema", "ingress_inbox_schema", "task_card_inbox_schema"]);
+      assert.equal(db.prepare("SELECT label FROM nodes WHERE node_id='custom'").get()?.label, "Saved");
+      assert.equal(db.prepare("SELECT source_event_id FROM ingress_inbox").get()?.source_event_id, "saved");
+
+      db.exec("UPDATE schema_migrations SET name='unrelated' WHERE version=2");
+      assert.throws(() => initDataDir(root), /Unexpected schema migration at version 2/);
+      assert.equal(db.prepare("SELECT name FROM schema_migrations WHERE version=2").get()?.name, "unrelated");
+    } finally {
+      db.close();
+    }
+  });
+
+  describe("ingress_inbox", () => {
+    function openInbox(t: import("node:test").TestContext) {
+      const { paths } = initDataDir(createTempDir("pa-inbox-"));
+      const db = new DatabaseSync(paths.dbFile);
+      t.after(() => db.close());
+      const insert = db.prepare(`INSERT INTO ingress_inbox
+        (source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
+        VALUES (?,?,'normal','prompt','{}',10,10)`);
+      return { db, insert };
+    }
+
+    it("defaults to pending and never reuses a deleted sequence number", (t) => {
+      const { db, insert } = openInbox(t);
+      assert.equal(insert.run("e1", "a").lastInsertRowid, 1);
+      const row = db.prepare("SELECT * FROM ingress_inbox").get();
+      assert.equal(row?.status, "pending");
+      assert.equal(row?.attempts, 0);
+      assert.equal(row?.last_error, null);
+      db.exec("DELETE FROM ingress_inbox");
+      assert.equal(insert.run("e2", "a").lastInsertRowid, 2);
+    });
+
+    for (const triggersOnly of [false, true]) {
+      const mode = triggersOnly ? "with triggers alone" : "with table checks enabled";
+
+      it(`rejects NUL-suffixed JSON on insert and update ${mode}`, (t) => {
+        const { db, insert } = openInbox(t);
+        if (triggersOnly) db.exec("PRAGMA ignore_check_constraints = ON");
+        const bad = "{}\0junk";
+        const write = db.prepare(`INSERT INTO ingress_inbox
+          (source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
+          VALUES ('bad','a','normal','prompt',?,10,10)`);
+        assert.throws(() => write.run(bad), /Invalid ingress_inbox contract/);
+        insert.run("e1", "a");
+        const update = db.prepare("UPDATE ingress_inbox SET payload_json=?");
+        assert.throws(() => update.run(bad), /Invalid ingress_inbox contract/);
+      });
+
+      it(`bounds explicit sequences and auto-increments omitted ones ${mode}`, (t) => {
+        const { db, insert } = openInbox(t);
+        if (triggersOnly) db.exec("PRAGMA ignore_check_constraints = ON");
+        const invalid = triggersOnly ? /Invalid ingress_inbox contract/ : /CHECK constraint failed: inbox_seq/;
+        const write = db.prepare(`INSERT INTO ingress_inbox
+          (inbox_seq,source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
+          VALUES (?,'bad','a','normal','prompt','{}',10,10)`);
+        const update = db.prepare("UPDATE ingress_inbox SET inbox_seq=?");
+        assert.equal(insert.run("e1", "a").lastInsertRowid, 1);
+        for (const seq of [Number.MAX_SAFE_INTEGER + 1, 0, -1]) {
+          assert.throws(() => write.run(seq), invalid);
+          assert.throws(() => update.run(seq), invalid);
+        }
+        assert.equal(insert.run("e2", "a").lastInsertRowid, 2);
+      });
+    }
+
+    it("rejects duplicate source events across lanes", (t) => {
+      const { insert } = openInbox(t);
+      insert.run("e1", "a");
+      assert.throws(() => insert.run("e1", "b"), /UNIQUE constraint failed: ingress_inbox\.source_event_id/);
+    });
+
+    it("allows queued events and concurrent processing across lanes but only one worker per lane", (t) => {
+      const { db, insert } = openInbox(t);
+      insert.run("e1", "a");
+      insert.run("e2", "a");
+      insert.run("e3", "b");
+      const claim = db.prepare("UPDATE ingress_inbox SET status='processing' WHERE source_event_id=?");
+      assert.equal(claim.run("e1").changes, 1);
+      assert.equal(claim.run("e3").changes, 1);
+      assert.throws(() => claim.run("e2"), /UNIQUE constraint failed: ingress_inbox\.lane_key/);
+      db.exec("UPDATE ingress_inbox SET status='done' WHERE source_event_id='e1'");
+      assert.equal(claim.run("e2").changes, 1);
+    });
+
+    it("enforces the inbox write contract on inserts and updates", (t) => {
+      const { db, insert } = openInbox(t);
+      const invalid = /Invalid ingress_inbox contract/;
+      assert.throws(() => insert.run(" ", "a"), invalid);
+      assert.throws(() => insert.run("e1", "a\0b"), invalid);
+      insert.run("e1", "a");
+      for (const [column, value] of [
+        ["source_event_id", " "], ["lane_key", "\t"],
+        ["source_event_id", "e\0x"], ["lane_key", "a\0b"], ["last_error", "bad\0error"],
+        ["payload_json", "[]"], ["payload_json", "null"],
+        ["priority", "urgent"], ["category", "other"], ["status", "paused"],
+        ["attempts", -1], ["attempts", Number.MAX_SAFE_INTEGER + 1],
+        ["created_at", -1], ["updated_at", 9], ["updated_at", Number.MAX_SAFE_INTEGER + 1],
+      ] as const) {
+        const update = db.prepare(`UPDATE ingress_inbox SET ${column}=?`);
+        assert.throws(() => update.run(value), invalid, `${column} accepted ${value}`);
+      }
+    });
+
+    it("replaces outdated inbox triggers and rejects pre-existing invalid inbox rows and sequences on upgrade", () => {
+      const root = createTempDir("pa-inbox-upgrade-");
+      const { paths } = initDataDir(root);
+      const db = new DatabaseSync(paths.dbFile);
+      try {
+        // Simulate older permissive trigger pairs (both payload and seq, INSERT and UPDATE).
+        db.exec(`
+          DROP TRIGGER validate_ingress_inbox_INSERT;
+          DROP TRIGGER validate_ingress_inbox_UPDATE;
+          DROP TRIGGER validate_ingress_inbox_seq_INSERT;
+          DROP TRIGGER validate_ingress_inbox_seq_UPDATE;
+          CREATE TRIGGER validate_ingress_inbox_INSERT BEFORE INSERT ON ingress_inbox WHEN 0 BEGIN SELECT 1; END;
+          CREATE TRIGGER validate_ingress_inbox_UPDATE BEFORE UPDATE ON ingress_inbox WHEN 0 BEGIN SELECT 1; END;
+          CREATE TRIGGER validate_ingress_inbox_seq_INSERT AFTER INSERT ON ingress_inbox WHEN 0 BEGIN SELECT 1; END;
+          CREATE TRIGGER validate_ingress_inbox_seq_UPDATE AFTER UPDATE ON ingress_inbox WHEN 0 BEGIN SELECT 1; END;
+        `);
+      } finally {
+        db.close();
+      }
+
+      initDataDir(root);
+      const dbRefreshed = new DatabaseSync(paths.dbFile);
+      try {
+        dbRefreshed.exec("PRAGMA ignore_check_constraints = ON");
+        const writeBad = dbRefreshed.prepare(`INSERT INTO ingress_inbox
+          (source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
+          VALUES ('bad','a','normal','prompt',?,10,10)`);
+        assert.throws(() => writeBad.run("{}\0junk"), /Invalid ingress_inbox contract/);
+
+        // Verify refreshed UPDATE payload trigger and refreshed INSERT/UPDATE seq triggers.
+        dbRefreshed.prepare(`INSERT INTO ingress_inbox
+          (source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
+          VALUES ('ok','a','normal','prompt','{}',10,10)`).run();
+        assert.throws(
+          () => dbRefreshed.prepare("UPDATE ingress_inbox SET payload_json = ? WHERE source_event_id = 'ok'").run("{}\0junk"),
+          /Invalid ingress_inbox contract/,
+        );
+        assert.throws(
+          () => dbRefreshed.prepare(`INSERT INTO ingress_inbox
+            (inbox_seq,source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
+            VALUES (?,'big','a','normal','prompt','{}',10,10)`).run(Number.MAX_SAFE_INTEGER + 1),
+          /Invalid ingress_inbox contract/,
+        );
+        assert.throws(
+          () => dbRefreshed.prepare("UPDATE ingress_inbox SET inbox_seq = ? WHERE source_event_id = 'ok'").run(Number.MAX_SAFE_INTEGER + 1),
+          /Invalid ingress_inbox contract/,
+        );
+
+        // Simulate a legacy row containing NUL-suffixed JSON written before triggers existed.
+        dbRefreshed.exec("DROP TRIGGER validate_ingress_inbox_INSERT");
+        writeBad.run("{}\0junk");
+      } finally {
+        dbRefreshed.close();
+      }
+
+      assert.throws(() => initDataDir(root), /Existing ingress_inbox rows violate contract/);
+
+      // Even after deleting an oversized row, a poisoned sqlite_sequence high-water mark must fail upgrade.
+      const dbSeq = new DatabaseSync(paths.dbFile);
+      try {
+        dbSeq.exec("DELETE FROM ingress_inbox; PRAGMA ignore_check_constraints = ON; DROP TRIGGER validate_ingress_inbox_seq_INSERT;");
+        dbSeq.prepare(`INSERT INTO ingress_inbox
+          (inbox_seq,source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
+          VALUES (?,'oversized','a','normal','prompt','{}',10,10)`).run(Number.MAX_SAFE_INTEGER + 1);
+      } finally {
+        dbSeq.close();
+      }
+      assert.throws(() => initDataDir(root), /Existing ingress_inbox rows violate contract/);
+
+      const dbSeqOnly = new DatabaseSync(paths.dbFile);
+      try {
+        dbSeqOnly.exec("DELETE FROM ingress_inbox;");
+      } finally {
+        dbSeqOnly.close();
+      }
+      assert.throws(() => initDataDir(root), /Existing ingress_inbox sequence exceeds safe integer range/);
+
+      // Repairing sqlite_sequence allows upgrade to succeed and subsequent auto-inserts to work.
+      const dbRepair = new DatabaseSync(paths.dbFile);
+      try {
+        dbRepair.exec("UPDATE sqlite_sequence SET seq = 10 WHERE name = 'ingress_inbox'");
+      } finally {
+        dbRepair.close();
+      }
+      initDataDir(root);
+      const dbFinal = new DatabaseSync(paths.dbFile);
+      try {
+        const res = dbFinal.prepare(`INSERT INTO ingress_inbox
+          (source_event_id,lane_key,priority,category,payload_json,created_at,updated_at)
+          VALUES ('after-repair','a','normal','prompt','{}',10,10)`).run();
+        assert.equal(res.lastInsertRowid, 11);
+        // Updating a live row to MAX_SAFE_INTEGER leaves sqlite_sequence lower, but blocks next auto-insert.
+        dbFinal.prepare("UPDATE ingress_inbox SET inbox_seq = ? WHERE source_event_id = 'after-repair'")
+          .run(Number.MAX_SAFE_INTEGER);
+      } finally {
+        dbFinal.close();
+      }
+      assert.throws(() => initDataDir(root), /Existing ingress_inbox sequence exceeds safe integer range/);
+    });
+  });
+
   it("checks index column order, valid inserts, defaults and isolated constraint failures", () => {
     const { paths } = initDataDir(createTempDir("pa-constraints-"));
     const db = new DatabaseSync(paths.dbFile);
@@ -603,7 +831,21 @@ describe("initDataDir", () => {
         tbl_name, name, ...db.prepare("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
           .all(name!).map((col) => col.name),
       ]), [
+        ["task_attempts", "idx_attempt_current", "card_id"],
+        ["task_attempts", "idx_attempt_history", "card_id", "created_at", "attempt_id"],
+        ["card_inbox", "idx_ci_claimed_card", "card_id"],
+        ["card_inbox", "idx_ci_direct_root", "ingress_seq"],
+        ["card_inbox", "idx_ci_ingress", "ingress_seq", "card_seq"],
+        ["card_inbox", "idx_ci_live_target", "ingress_seq", "card_id"],
+        ["card_inbox", "idx_ci_open", "card_id", "card_seq"],
+        ["card_inbox", "idx_ci_recovery", "lease_until"],
+        ["card_inbox", "idx_ci_root_target", "ingress_seq", "card_id"],
+        ["card_inbox", "idx_ci_winner", "ingress_seq"],
         ["eval_traces", "idx_eval_traces_recorded", "recorded_at"],
+        ["ingress_inbox", "idx_inbox_lane_status_seq", "lane_key", "status", "inbox_seq"],
+        ["ingress_inbox", "idx_inbox_pending", "priority", "inbox_seq"],
+        ["ingress_inbox", "idx_inbox_processing_lane", "lane_key"],
+        ["ingress_inbox", "idx_inbox_recovery", "updated_at"],
         ["mailbox_events", "idx_mailbox_events_pending", "direction", "consumed", "created_at"],
         ["route_entries", "idx_route_entries_active_task", "active_task_id"],
         ["route_entries", "idx_route_entries_session", "session_id"],
@@ -750,7 +992,7 @@ describe("cli", () => {
       const parsed = JSON.parse(result.stdout) as InitDataResult;
       assert.equal(parsed.paths.rootDir, expected);
       assert.equal(parsed.walMode, "wal");
-      assert.equal(parsed.tables.length, 6);
+      assert.equal(parsed.tables.length, 10);
       assert.equal(parsed.dbInitialized, true);
       assert.ok(fs.statSync(path.join(expected, "holt.sqlite")).isFile());
       assert.ok(fs.statSync(path.join(expected, "skills", "personal")).isDirectory());

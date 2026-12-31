@@ -1,9 +1,15 @@
+import { types } from "node:util";
 import { isSafePathSegment, isValidSegmentId, parseArtifactUri } from "./primitives.js";
-import type { InboundEnvelope } from "./channel.js";
+import type { ExplicitBroadcastAnchor, InboundEnvelope } from "./channel.js";
 import type { CreateSessionRequest, SubmitApprovalRequest } from "./control-plane.js";
 import type { RouteAnchorKind, RouteEntry } from "./routing.js";
 import type { TaskDispatch, WorkerReceipt } from "./ledger.js";
 import type { MailboxEnqueueInput } from "./mailbox.js";
+import type {
+  IngressInboxCategory,
+  IngressInboxEnqueueInput,
+  IngressInboxPriority,
+} from "./ingress-inbox.js";
 import type { MemoryIngestBatch } from "./memory.js";
 import type { EvalTrace, SkillProposal } from "./eval.js";
 
@@ -13,6 +19,12 @@ export type ValidationResult<T> =
   | { ok: false; errors: string[] };
 
 const MAILBOX_DIRECTIONS = new Set(["inbound", "outbound"]);
+const INGRESS_INBOX_PRIORITIES = new Set<string>(
+  ["fast", "normal"] satisfies IngressInboxPriority[],
+);
+const INGRESS_INBOX_CATEGORIES = new Set<string>(
+  ["prompt", "command", "scheduled_wake"] satisfies IngressInboxCategory[],
+);
 const CHANNEL_KINDS: ReadonlySet<string> = new Set([
   "web_client",
   "feishu",
@@ -265,6 +277,197 @@ export function validateMailboxEnqueueInput(
   return toResult<MailboxEnqueueInput>(input, errors);
 }
 
+
+function clonePlainJsonObject(raw: Record<string, unknown>): Record<string, unknown> {
+  const MAX_DEPTH = 32;
+  const MAX_NODES = 4096;
+  const MAX_SERIALIZED_CHARS = 1_048_576;
+  const ancestors = new Set<object>();
+  let nodes = 0;
+  let chars = 0;
+
+  function invalid(): never {
+    throw new TypeError("Invalid or oversized JSON payload");
+  }
+
+  function charge(amount: number): void {
+    chars += amount;
+    if (chars > MAX_SERIALIZED_CHARS) invalid();
+  }
+
+  function chargeJsonString(str: string): void {
+    if (str.length + 2 > MAX_SERIALIZED_CHARS - chars) invalid();
+    charge(JSON.stringify(str).length);
+  }
+
+  function readData(obj: object, key: string): unknown {
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc?.enumerable || !Object.hasOwn(desc, "value")) invalid();
+    return desc.value;
+  }
+
+  function hasOnlyExpectedArrayKeys(arr: unknown[], length: number): boolean {
+    const ownKeys = Reflect.ownKeys(arr);
+    if (ownKeys.length === length + 1) return true;
+    if (ownKeys.length === length + 2) {
+      const toJsonDesc = Object.getOwnPropertyDescriptor(arr, "toJSON");
+      return (
+        toJsonDesc !== undefined &&
+        !toJsonDesc.enumerable &&
+        Object.hasOwn(toJsonDesc, "value") &&
+        toJsonDesc.value === undefined
+      );
+    }
+    return false;
+  }
+
+  function clone(value: unknown, depth: number): unknown {
+    // Count shared subtrees again each time they expand in the snapshot.
+    if (++nodes > MAX_NODES || depth > MAX_DEPTH) invalid();
+    if (value === null || typeof value === "boolean") {
+      charge(value === false ? 5 : 4);
+      return value;
+    }
+    if (typeof value === "string") {
+      chargeJsonString(value);
+      return value;
+    }
+    if (typeof value === "number" && Number.isFinite(value)) {
+      charge(String(value).length);
+      return value;
+    }
+    if (typeof value !== "object" || ancestors.has(value)) invalid();
+
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value)) {
+        const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+        if (Object.getPrototypeOf(value) !== Array.prototype ||
+            !isNonNegativeInt(length) || length > MAX_NODES - nodes ||
+            !hasOnlyExpectedArrayKeys(value, length)) invalid();
+        charge(2 + (length > 1 ? length - 1 : 0));
+        const out: unknown[] = new Array(length);
+        Object.defineProperty(out, "toJSON", {
+          value: undefined,
+          enumerable: false,
+          writable: false,
+          configurable: false,
+        });
+        for (let i = 0; i < length; i++) {
+          Object.defineProperty(out, i, {
+            value: clone(readData(value, String(i)), depth + 1),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        return out;
+      }
+
+      if (!isPlainObject(value)) invalid();
+      const keys = Reflect.ownKeys(value);
+      if (keys.length > MAX_NODES - nodes) invalid();
+      charge(2 + (keys.length > 1 ? keys.length - 1 : 0));
+      const out = Object.create(null) as Record<string, unknown>;
+      for (const key of keys) {
+        if (typeof key !== "string" || key === "__proto__" || key === "toJSON") invalid();
+        chargeJsonString(key);
+        charge(1);
+        Object.defineProperty(out, key, {
+          value: clone(readData(value, key), depth + 1),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return out;
+    } finally {
+      ancestors.delete(value);
+    }
+  }
+
+  return clone(raw, 0) as Record<string, unknown>;
+}
+
+function appendSafeError(errors: string[], message: string): void {
+  Object.defineProperty(errors, errors.length, {
+    value: message,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+export function validateIngressInboxEnqueueInput(
+  value: unknown,
+): ValidationResult<IngressInboxEnqueueInput> {
+  const payloadError = "payload must be JSON-serializable";
+  const input: Record<string, unknown> = Object.create(null);
+  const errors: string[] = [];
+  const failSingle = (msg: string): ValidationResult<IngressInboxEnqueueInput> => {
+    const out: string[] = [];
+    appendSafeError(out, msg);
+    return { ok: false, errors: out };
+  };
+  try {
+    if (!isPlainObject(value)) {
+      return failSingle("IngressInboxEnqueueInput must be a plain object");
+    }
+    for (const key of ["sourceEventId", "laneKey", "priority", "category", "payload", "createdAt"]) {
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc) continue;
+      if (!Object.hasOwn(desc, "value")) {
+        appendSafeError(errors, key === "payload" ? payloadError : key + " must be a data property");
+        continue;
+      }
+      input[key] = desc.value;
+    }
+  } catch {
+    return failSingle("IngressInboxEnqueueInput could not be inspected");
+  }
+  for (const field of ["sourceEventId", "laneKey"]) {
+    const id = input[field];
+    if (!isNonEmptyString(id)) {
+      appendSafeError(errors, field + " must be a non-empty string");
+    } else if (/[\0\p{Surrogate}]/u.test(id)) {
+      appendSafeError(errors, field + " must be well-formed Unicode without null bytes");
+    }
+  }
+  const { sourceEventId, laneKey, priority, category, createdAt } = input;
+  if (typeof priority !== "string" || !INGRESS_INBOX_PRIORITIES.has(priority)) {
+    appendSafeError(errors, "priority must be a valid IngressInboxPriority");
+  }
+  if (typeof category !== "string" || !INGRESS_INBOX_CATEGORIES.has(category)) {
+    appendSafeError(errors, "category must be a valid IngressInboxCategory");
+  }
+  if (!isNonNegativeInt(createdAt)) {
+    appendSafeError(errors, "createdAt must be a non-negative safe integer");
+  }
+  let payload;
+  try {
+    if (!isPlainObject(input.payload)) {
+      appendSafeError(errors, "payload must be a plain object");
+    } else {
+      payload = clonePlainJsonObject(input.payload);
+    }
+  } catch {
+    appendSafeError(errors, payloadError);
+  }
+  return errors.length === 0
+    ? {
+        ok: true,
+        value: {
+          sourceEventId,
+          laneKey,
+          priority,
+          category,
+          payload,
+          createdAt,
+        } as IngressInboxEnqueueInput,
+      }
+    : { ok: false, errors };
+}
+
 /** Validate session preferences before selecting an execution node. */
 export function validateCreateSessionRequest(input: unknown): ValidationResult<CreateSessionRequest> {
   if (!isPlainObject(input)) {
@@ -322,6 +525,10 @@ export function validateInboundEnvelope(input: unknown): ValidationResult<Inboun
     optionalNonEmptyString(anchor, "clientSessionId", errors, "anchor");
     optionalNonEmptyString(anchor, "feishuThreadId", errors, "anchor");
     optionalNonEmptyString(anchor, "replyToMessageId", errors, "anchor");
+    if (anchor.explicitBroadcast !== undefined && (!isExplicitBroadcastAnchor(anchor.explicitBroadcast) ||
+        anchor.explicitTaskId !== undefined || anchor.explicitCommand === "new" || anchor.explicitCommand === "steer")) {
+      errors.push("Invalid or conflicting anchor.explicitBroadcast");
+    }
     if (anchor.explicitTaskId !== undefined) {
       requireSegmentId(anchor, "explicitTaskId", errors, "anchor");
     }
@@ -584,4 +791,18 @@ export function validateEvalTrace(input: unknown): ValidationResult<EvalTrace> {
   if (!isNonNegativeNumber(input.costUsd)) errors.push("costUsd must be finite and non-negative");
   requireTimestamp(input, "recordedAt", errors);
   return toResult<EvalTrace>(input, errors);
+}
+
+export function isExplicitBroadcastAnchor(value: unknown): value is ExplicitBroadcastAnchor {
+  if (types.isProxy(value) || !isPlainObject(value)) return false;
+  const ids = Object.getOwnPropertyDescriptor(value, "taskIds")?.value;
+  if (types.isProxy(ids) || !Array.isArray(ids) || ids.length < 2 ||
+      Object.getPrototypeOf(ids) !== Array.prototype || Object.hasOwn(ids, Symbol.iterator)) return false;
+  const seen = new Set<string>();
+  for (let i = 0; i < ids.length; i++) {
+    const id = Object.getOwnPropertyDescriptor(ids, i)?.value;
+    if (typeof id !== "string" || !isValidSegmentId(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
 }

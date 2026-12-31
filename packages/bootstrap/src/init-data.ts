@@ -1,3 +1,4 @@
+import { hasText, segment, installTaskCardContractChecks, verifyTaskCardSchema, TASK_CARD_SCHEMA_DDL } from "./task-card-schema.js";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { NodeDescriptor } from "@holt/contracts";
@@ -71,6 +72,29 @@ CREATE TABLE IF NOT EXISTS task_ledger (
   updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS ingress_inbox (
+  inbox_seq INTEGER PRIMARY KEY AUTOINCREMENT CHECK(inbox_seq BETWEEN 1 AND 9007199254740991),
+  source_event_id TEXT NOT NULL UNIQUE,
+  lane_key TEXT NOT NULL,
+  priority TEXT NOT NULL CHECK(priority IN ('fast','normal')),
+  category TEXT NOT NULL CHECK(category IN ('prompt','command','scheduled_wake')),
+  payload_json TEXT NOT NULL CHECK(instr(payload_json, char(0)) = 0 AND json_valid(payload_json) AND json_type(payload_json) = 'object'),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','processing','done','failed')),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_inbox_lane_status_seq
+  ON ingress_inbox(lane_key, status, inbox_seq);
+CREATE INDEX IF NOT EXISTS idx_inbox_pending
+  ON ingress_inbox(priority, inbox_seq) WHERE status = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_processing_lane
+  ON ingress_inbox(lane_key) WHERE status = 'processing';
+CREATE INDEX IF NOT EXISTS idx_inbox_recovery
+  ON ingress_inbox(updated_at) WHERE status = 'processing';
+
 CREATE TABLE IF NOT EXISTS mailbox_events (
   event_id TEXT PRIMARY KEY NOT NULL,
   direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),
@@ -110,16 +134,6 @@ CREATE INDEX IF NOT EXISTS idx_eval_traces_recorded ON eval_traces(recorded_at);
 // databases. Add write checks without rebuilding tables or rewriting user rows.
 // Only static identifiers from the schema below are interpolated.
 function installContractChecks(db: DatabaseSync): void {
-  const segment = (field: string) =>
-    `typeof(NEW.${field}) = 'text' AND NEW.${field} <> '' AND NEW.${field} NOT GLOB '*.'
-     AND lower(substr(NEW.${field}, 1, instr(NEW.${field} || '.', '.') - 1)) NOT IN
-       ('con','prn','aux','nul','com1','com2','com3','com4','com5','com6','com7','com8','com9',
-        'lpt1','lpt2','lpt3','lpt4','lpt5','lpt6','lpt7','lpt8','lpt9')
-     AND instr(NEW.${field}, char(0)) = 0 AND NEW.${field} NOT GLOB '*[^a-zA-Z0-9._-]*'`;
-  // Use the same whitespace set as String.trim() in the contract validators.
-  const hasText = (expr: string) =>
-    `typeof(${expr}) = 'text' AND length(trim(${expr}, char(9,10,11,12,13,32,160,5760,
-      8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))) > 0`;
   const nonblank = (field: string) => hasText(`NEW.${field}`);
   const anchor = (kind: string) => {
     const prefix = `(NEW.channel || ':${kind}:')`;
@@ -160,6 +174,21 @@ function installContractChecks(db: DatabaseSync): void {
       strings("memory_hints_json"), strings("artifact_refs_json"),
       finite("created_at"), finite("updated_at"),
     ],
+    ingress_inbox: [
+      nonblank("source_event_id"),
+      "instr(NEW.source_event_id, char(0)) = 0",
+      nonblank("lane_key"),
+      "instr(NEW.lane_key, char(0)) = 0",
+      "NEW.priority IN ('fast','normal')",
+      "NEW.category IN ('prompt','command','scheduled_wake')",
+      "typeof(NEW.payload_json) = 'text' AND instr(NEW.payload_json, char(0)) = 0 AND json_valid(NEW.payload_json) AND json_type(NEW.payload_json) = 'object'",
+      "NEW.status IN ('pending','processing','done','failed')",
+      `typeof(NEW.attempts) = 'integer' AND NEW.attempts >= 0 AND NEW.attempts <= ${Number.MAX_SAFE_INTEGER}`,
+      "NEW.last_error IS NULL OR (typeof(NEW.last_error) = 'text' AND instr(NEW.last_error, char(0)) = 0)",
+      `typeof(NEW.created_at) = 'integer' AND NEW.created_at >= 0 AND NEW.created_at <= ${Number.MAX_SAFE_INTEGER}`,
+      `typeof(NEW.updated_at) = 'integer' AND NEW.updated_at >= 0 AND NEW.updated_at <= ${Number.MAX_SAFE_INTEGER}`,
+      "NEW.updated_at >= NEW.created_at",
+    ],
     mailbox_events: [
       nonblank("event_id"), segment("task_id"), segment("node_id"),
       "typeof(NEW.payload_json) = 'text' AND json_valid(NEW.payload_json)", finite("created_at"),
@@ -175,9 +204,52 @@ function installContractChecks(db: DatabaseSync): void {
   for (const [table, conditions] of Object.entries(checks)) {
     const valid = conditions.map((sql) => `(${sql})`).join(" AND ");
     for (const operation of ["INSERT", "UPDATE"]) {
+      if (table === "ingress_inbox") {
+        // Refresh older payload checks. AFTER sees the assigned rowid even on legacy tables.
+        db.exec(`DROP TRIGGER IF EXISTS validate_ingress_inbox_${operation};
+          DROP TRIGGER IF EXISTS validate_ingress_inbox_seq_${operation};
+          CREATE TRIGGER validate_ingress_inbox_seq_${operation}
+          AFTER ${operation} ON ingress_inbox
+          WHEN NEW.inbox_seq NOT BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
+          BEGIN SELECT RAISE(ABORT, 'Invalid ingress_inbox contract'); END;`);
+      }
       db.exec(`CREATE TRIGGER IF NOT EXISTS validate_${table}_${operation}
         BEFORE ${operation} ON ${table} WHEN (${valid}) IS NOT TRUE
         BEGIN SELECT RAISE(ABORT, 'Invalid ${table} contract'); END;`);
+    }
+    if (table === "ingress_inbox") {
+      const existingCheck = valid.replaceAll("NEW.", "");
+      const badRow = db.prepare(`
+        SELECT 1 FROM ingress_inbox
+        WHERE (
+          (typeof(inbox_seq) = 'integer' AND inbox_seq BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER})
+          AND (${existingCheck})
+        ) IS NOT TRUE
+        LIMIT 1
+      `).get();
+      if (badRow) {
+        throw new Error("Existing ingress_inbox rows violate contract");
+      }
+      const badMaxSeq = db.prepare(
+        `SELECT 1 FROM ingress_inbox WHERE inbox_seq >= ${Number.MAX_SAFE_INTEGER} LIMIT 1`,
+      ).get();
+      if (badMaxSeq) {
+        throw new Error("Existing ingress_inbox sequence exceeds safe integer range");
+      }
+      const hasSeqTable = db.prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'",
+      ).get();
+      if (hasSeqTable) {
+        const badSeq = db.prepare(`
+          SELECT 1 FROM sqlite_sequence
+          WHERE name = 'ingress_inbox'
+            AND (typeof(seq) = 'integer' AND seq BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER - 1}) IS NOT TRUE
+          LIMIT 1
+        `).get();
+        if (badSeq) {
+          throw new Error("Existing ingress_inbox sequence exceeds safe integer range");
+        }
+      }
     }
   }
 }
@@ -208,7 +280,7 @@ function resolveNodeOs(platform: NodeJS.Platform): NodeDescriptor["os"] {
 
 /**
  * Idempotently initializes the Holt data directory, default markdown files,
- * and SQLite WAL database schema with phase-0 migration and default `local` node.
+ * and SQLite WAL database schema with migrations and default `local` node.
  */
 export function initDataDir(overrideRoot?: string): InitDataResult {
   const paths = resolveDataPaths(overrideRoot);
@@ -277,6 +349,25 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
 
     if (db.prepare("SELECT name FROM schema_migrations WHERE version = 1").get()?.name !== "phase0_initial_schema") {
       throw new Error("Unexpected schema migration at version 1");
+    }
+
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(2, "ingress_inbox_schema", nowMs);
+
+    if (db.prepare("SELECT name FROM schema_migrations WHERE version = 2").get()?.name !== "ingress_inbox_schema") {
+      throw new Error("Unexpected schema migration at version 2");
+    }
+
+    db.exec(TASK_CARD_SCHEMA_DDL);
+    installTaskCardContractChecks(db);
+    verifyTaskCardSchema(db);
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(3, "task_card_inbox_schema", nowMs);
+
+    if (db.prepare("SELECT name FROM schema_migrations WHERE version = 3").get()?.name !== "task_card_inbox_schema") {
+      throw new Error("Unexpected schema migration at version 3");
     }
 
     const localNode: NodeDescriptor = {
