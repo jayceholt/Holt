@@ -2,6 +2,7 @@
   "files": [],
   "references": [
     { "path": "packages/contracts" },
+    { "path": "packages/task-coordinator" },
     { "path": "packages/bootstrap" },
     { "path": "packages/state-store" },
     { "path": "packages/ingress-adapter" },
