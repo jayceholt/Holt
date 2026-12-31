@@ -1,3 +1,4 @@
+import type { CardId } from "./task-card.js";
 import type {
   ArtifactUri,
   ChannelKind,
@@ -13,6 +14,7 @@ export interface ExplicitBroadcastAnchor {
 
 /** Channel-carried hints used to anchor an inbound message to a session or task. */
 export interface RouteAnchor {
+  cardId?: CardId;
   clientSessionId?: SessionId;
   feishuThreadId?: string;
   replyToMessageId?: string;

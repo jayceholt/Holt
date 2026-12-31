@@ -1,5 +1,5 @@
 import { types } from "node:util";
-import { isExplicitBroadcastAnchor, isValidSegmentId, type IngressInboxPriority } from "@holt/contracts";
+import { isExplicitBroadcastAnchor, isValidSegmentId, validateCardCommand, type IngressInboxPriority } from "@holt/contracts";
 import {
   isNonEmptyText, isPlainRecord, readOwnDataProperty, type UnifiedIngressMessage,
 } from "@holt/ingress-adapter";
@@ -126,8 +126,15 @@ export function deriveIngressRoutingMeta(message: UnifiedIngressMessage): Ingres
       const conversation = segment(envelope, "conversationKey");
       sourceEventId = "prompt:" + channel + ":" + segment(envelope, "messageId");
       const anchor = plain(read(envelope, "anchor"));
+      const cardId = read(anchor, "cardId");
       const task = read(anchor, "explicitTaskId");
       const broadcast = read(anchor, "explicitBroadcast");
+      if (cardId !== undefined) {
+        if (task !== undefined || broadcast !== undefined || typeof cardId !== "string" || !isValidSegmentId(cardId)) invalid();
+        laneKey = "card:" + encodeLaneSegment(cardId, "cardId");
+        priority = "fast";
+        break;
+      }
       if (broadcast !== undefined) {
         const command = read(anchor, "explicitCommand");
         if (task !== undefined || command === "new" || command === "steer" || !isExplicitBroadcastAnchor(broadcast)) invalid();
@@ -144,6 +151,15 @@ export function deriveIngressRoutingMeta(message: UnifiedIngressMessage): Ingres
       sourceEventId = "command:" + channel + ":" + segment(root, "correlationId");
       const command = plain(read(root, "command"));
       const op = read(command, "op");
+      const hasCardId = read(command, "cardId") !== undefined;
+      if (hasCardId || op === "withdraw_msg" || op === "reroute_msg" || op === "new_attempt" ||
+          op === "pick_candidate" || op === "merge_cards") {
+        const parsed = validateCardCommand(command);
+        if (!parsed.ok) invalid();
+        laneKey = "card:" + encodeLaneSegment(parsed.value.cardId, "cardId");
+        priority = "fast";
+        break;
+      }
       if (typeof op !== "string" ||
           !["steer", "stop", "reassign", "archive", "new_session", "status"].includes(op)) invalid();
       const task = read(command, "taskId");
