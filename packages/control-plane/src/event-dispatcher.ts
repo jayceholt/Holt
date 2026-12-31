@@ -1,6 +1,7 @@
 import type { HoltStateStore } from "@holt/state-store";
 import type { AttentionLevel, ChatDraft, ControlEventInput, EventId } from "@holt/contracts";
 import type { Principal } from "./ports.js";
+import { visibleCandidates } from "./workspace.js";
 import { fail } from "./errors.js";
 
 export interface Visibility {
@@ -18,10 +19,11 @@ export interface DispatcherOptions {
   maxEvents?: number;
   maxBytes?: number;
   maxFrameBytes?: number;
+  createVisibility?(actor: Principal, seq: number, id: string): boolean | undefined;
   canAccessCard?(actor: Principal, cardId: string): boolean;
 }
 interface Frame extends Visibility {
-  candidates?: string[];
+  choice?: Extract<ControlEventInput, { type: "route.disambiguate" }>["data"];
   id: bigint;
   bytes: number;
   wire: string;
@@ -109,9 +111,22 @@ export class EventDispatcher {
     if (cursor < this.floor) fail("RESYNC_REQUIRED");
     const frame = this.ring.get(cursor + 1n);
     if (!frame) return;
-    const allowed = this.visible(actor, frame, access) && (frame.candidates?.every(cardId =>
-      this.visible(actor, { principalId: frame.principalId, cardId }, access)) ?? true);
-    return { id: frame.id, wire: allowed ? frame.wire : undefined };
+    const hidden = { id: frame.id, wire: undefined };
+    if (!this.visible(actor, frame, access)) return hidden;
+    const choice = frame.choice;
+    if (choice) {
+      const candidates = visibleCandidates(choice.candidates,
+        id => this.options.createVisibility?.(actor, choice.inboxSeq, id),
+        cardId => this.visible(actor, { principalId: frame.principalId, cardId }, access));
+      if (!candidates.length) return hidden;
+      if (candidates.length !== choice.candidates.length) {
+        const start = frame.wire.indexOf("data: ") + 6;
+        const payload = JSON.parse(frame.wire.slice(start));
+        payload.data.candidates = candidates;
+        return { id: frame.id, wire: frame.wire.slice(0, start) + JSON.stringify(payload) + "\n\n" };
+      }
+    }
+    return { id: frame.id, wire: frame.wire };
   }
 
   snapshot(actor: Principal, access?: DispatcherOptions["canAccessCard"]) {
@@ -163,8 +178,8 @@ export class EventDispatcher {
       const bytes = Buffer.byteLength(wire);
       if (bytes > Math.min(this.maxFrameBytes, this.maxBytes)) throw new Error("Control frame too large");
       this.counter++;
-      const candidates = event.type === "route.disambiguate" ? event.data.candidates.map(c => c.cardId) : undefined;
-      this.ring.set(id, { ...owner, candidates, id, wire, bytes });
+      const choice = event.type === "route.disambiguate" ? structuredClone(event.data) : undefined;
+      this.ring.set(id, { ...owner, choice, id, wire, bytes });
       this.bytes += bytes;
       while (this.bytes > this.maxBytes || this.ring.size > this.maxEvents) {
         const oldest = this.floor + 1n;

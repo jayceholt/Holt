@@ -21,6 +21,7 @@ type Command<T> = (ctx: CommandContext, request: T) => CardView;
 /** All command callbacks must synchronously use the supplied transaction, without committing it. */
 export interface ControlPlaneDomainPorts {
   /** Both the domain and dispatcher must allow access when configured. */
+  canCreateCard?(principal: Principal, scope: import("@holt/contracts").RoutingScope): boolean;
   canAccessCard?(principal: Principal, cardId: string): boolean;
   isArchived?(cardId: string): boolean;
   stopRequested?(attemptId: string): boolean;
@@ -32,6 +33,8 @@ export interface ControlPlaneDomainPorts {
   decide?(ctx: CommandContext, request: DecideApprovalRequest & { decidedBy: string; decidedAt: number }): ApprovalResolutionV1;
 }
 export interface ControlPlaneOptions {
+  requireApprovalGate?: boolean;
+  approvalGate?: import("@holt/approval-gate").ApprovalGateManager;
   store: HoltStateStore;
   auth: AuthPort;
   dispatcher?: EventDispatcher;

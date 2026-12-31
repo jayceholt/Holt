@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { ControlPlaneError } from "@holt/contracts";
 import { IdempotencyConflictError } from "@holt/state-store";
@@ -38,24 +38,32 @@ export function createControlPlaneServer(options: ControlPlaneOptions) {
     const access = (actor: Principal, id: string) => domainVisible(options, actor, id);
     options = { ...options, events: options.events ?? createSseWriter(dispatcher, options.sse, access) };
   }
-  const server = createServer({ maxHeaderSize: 16384, requestTimeout: 15000,
-    headersTimeout: 5000, keepAliveTimeout: 5000, requireHostHeader: false }, async (req, res) => {
+  const writes = new Set<Promise<void>>();
+  const streams = new Set<ServerResponse>();
+  let closing: Promise<void> | undefined;
+  let stopping = false;
+  async function handle(req: IncomingMessage, res: ServerResponse) {
     try {
+      if (stopping) fail("UNAVAILABLE");
       const { host, origin, authorization } = req.headers;
       if (!host || req.headersDistinct.host?.length !== 1 ||
           !(options.allowedHosts ?? [new URL(api.url).host]).includes(host)) fail("FORBIDDEN");
       if (req.headersDistinct.authorization?.length !== 1) fail("UNAUTHORIZED");
+      const url = api.url;
       const actor = await options.auth(authorization) ?? fail("UNAUTHORIZED");
       const site = req.headers["sec-fetch-site"];
       if (site === "cross-site" || (req.headersDistinct["sec-fetch-site"]?.length ?? 0) > 1) fail("FORBIDDEN");
       if (origin === undefined) {
         if (req.method !== "GET" || (site !== undefined && site !== "same-origin")) fail("FORBIDDEN");
-      } else if (req.headersDistinct.origin?.length !== 1 || !(options.allowedOrigins ?? [api.url]).includes(origin)) {
+      } else if (req.headersDistinct.origin?.length !== 1 || !(options.allowedOrigins ?? [url]).includes(origin)) {
         fail("FORBIDDEN");
       }
       const target = route(req);
       if (target.op === "workspace") return json(res, 200, workspace(options, actor));
       if (target.op === "events") {
+        if (stopping) fail("UNAVAILABLE");
+        streams.add(res);
+        res.once("close", () => streams.delete(res));
         const stream = options.events ?? fail("UNAVAILABLE");
         if ((req.headersDistinct["last-event-id"]?.length ?? 0) > 1) fail("INVALID_REQUEST");
         res.setHeader("Content-Type", "text/event-stream");
@@ -63,7 +71,7 @@ export function createControlPlaneServer(options: ControlPlaneOptions) {
         return;
       }
       const { key, command } = await readPost(req, target.op);
-      const result = execute(options, actor, target, key, command);
+      const result = await execute(options, actor, target, key, command);
       json(res, "accepted" in result ? 202 : 200, result);
     } catch (error) {
       if (res.headersSent) { res.destroy(); return; }
@@ -74,6 +82,13 @@ export function createControlPlaneServer(options: ControlPlaneOptions) {
       json(res, status, { error: { code, message: code.replaceAll("_", " "), currentRevision,
         retryable: status === 429 || status === 503 || status === 500 }, requestId: randomUUID() } satisfies ControlPlaneError);
     }
+  }
+
+  const server = createServer({ maxHeaderSize: 16384, requestTimeout: 15000,
+    headersTimeout: 5000, keepAliveTimeout: 5000, requireHostHeader: false }, (req, res) => {
+    const task = handle(req, res);
+    if (req.method !== "GET" && req.method !== "HEAD") writes.add(task);
+    task.then(() => writes.delete(task), () => { writes.delete(task); res.destroy(); });
   });
   const api = {
     get address(): AddressInfo {
@@ -95,11 +110,17 @@ export function createControlPlaneServer(options: ControlPlaneOptions) {
       });
     },
     close() {
-      dispatcher?.close();
-      return new Promise<void>((resolve, reject) => {
+      if (closing) return closing;
+      stopping = true;
+      const stopped = new Promise<void>((resolve, reject) => {
         if (!server.listening) return resolve();
         server.close(error => error ? reject(error) : resolve());
-        server.closeAllConnections();
+      });
+      dispatcher?.close();
+      for (const stream of streams) stream.end();
+      return closing = Promise.allSettled(writes).then(() => {
+        setImmediate(() => server.closeIdleConnections());
+        return stopped;
       });
     },
   };

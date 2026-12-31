@@ -12,9 +12,11 @@
     }
   },
   "dependencies": {
+    "@holt/approval-gate": "*",
     "@holt/contracts": "*",
     "@holt/ingress-adapter": "*",
     "@holt/router": "*",
+    "@holt/mailbox-relay": "*",
     "@holt/state-store": "*"
   },
   "devDependencies": {

@@ -46,6 +46,31 @@ export function visible(options: ControlPlaneOptions, actor: Principal, id: stri
   return domainVisible(options, actor, id) && (options.dispatcher?.canAccessCard(actor, id) ?? true);
 }
 
+export function mayCreate({ domain }: ControlPlaneOptions, actor: Principal, scope: RoutingScope, id: string) {
+  return domain?.canCreateCard ? domain.canCreateCard(actor, scope) === true :
+    !domain?.canAccessCard || domain.canAccessCard(actor, id) === true;
+}
+
+export function createVisibility(options: ControlPlaneOptions, actor: Principal, seq: number, id: string) {
+  const pending = options.store.cardRouting.get(seq);
+  if (!pending?.choices.some(c => c.kind === "create" && c.cardId === id)) return;
+  const scope = scopeFor(pending.scopeKey);
+  return !!scope && scope.principalId === actor.principalId && mayCreate(options, actor, scope, id);
+}
+
+// Revoking an existing card hides the entire choice. A denied create option can be omitted independently.
+export function visibleCandidates<T extends { cardId: string }>(items: readonly T[],
+  create: (id: string) => boolean | undefined, existing: (id: string) => boolean) {
+  const candidates: T[] = [];
+  for (const item of items) {
+    const allowed = create(item.cardId);
+    if (allowed === false) continue;
+    if (allowed === undefined && !existing(item.cardId)) return [];
+    candidates.push(item);
+  }
+  return candidates;
+}
+
 export function cardView(options: ControlPlaneOptions, id: string): CardView {
   const { store, domain } = options;
   const card = store.cards.get(id) ?? fail("NOT_FOUND");
@@ -94,7 +119,8 @@ export function workspace(options: ControlPlaneOptions, actor: Principal): Works
         approvalId, taskId, cardId: taskId, attemptId, nodeId, requestedAt, expiresAt, revision: 1, riskLevel,
         proposedAction: proposal.proposedAction, impactSummary: proposal.impactSummary,
       }));
-    const reports = store.mailbox.listPending("outbound").map(report)
+    const reports = store.mailbox.listPending("outbound")
+      .filter(e => e.payload.ownerPrincipalId === undefined || e.payload.ownerPrincipalId === actor.principalId).map(report)
       .filter((r): r is MailboxReportView => !!r && visible(options, actor, r.cardId));
     const turns: TurnView[] = [];
     const rows = db.prepare(`WITH mine AS (SELECT inbox_seq,status,updated_at FROM ingress_inbox
@@ -108,12 +134,17 @@ export function workspace(options: ControlPlaneOptions, actor: Principal): Works
       const inboxSeq = Number(row.inbox_seq);
       const ingress = store.ingressInbox.getBySeq(inboxSeq)!;
       const result = store.controlResults.getByInboxSeq(inboxSeq);
-      const outcome = result?.result;
+      let outcome = result?.result;
       if (outcome?.kind === "posted" && !visible(options, actor, outcome.cardId)) continue;
-      if (outcome?.kind === "choose" && outcome.candidates.some(c => !visible(options, actor, c.cardId))) continue;
+      if (outcome?.kind === "choose") {
+        const candidates = visibleCandidates(outcome.candidates, id => createVisibility(options, actor, inboxSeq, id),
+          id => visible(options, actor, id));
+        if (!candidates.length) continue;
+        outcome = { ...outcome, candidates };
+      }
       turns.push({ inboxSeq, turnId: formatTurnId(inboxSeq), claimNo: result?.claimNo ?? ingress.attempts,
         text: (ingress.payload.envelope as InboundEnvelope).text, status: ingress.status,
-        revision: result?.revision ?? 1, result: result?.result ?? null });
+        revision: result?.revision ?? 1, result: outcome ?? null });
     }
     const { cursor, drafts } = options.snapshot?.(actor) ??
       options.dispatcher?.snapshot(actor, (principal, id) => domainVisible(options, principal, id)) ??
