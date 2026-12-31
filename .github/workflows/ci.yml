@@ -1,0 +1,26 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.18.0"
+      - run: npm ci
+      - run: node scripts/lint-holt.mjs --all --require-gates
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:harness
+      - if: github.event_name == 'pull_request'
+        env:
+          HOLT_CURRENT_BRANCH: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/lint-holt.mjs --diff "${{ github.event.pull_request.base.sha }}" --require-gates
