@@ -1,5 +1,6 @@
 import type { IngressCategory } from "@holt/ingress-adapter";
 import { RouterDispatchError } from "./errors.js";
+import { GENUINE_HANDLER_REGISTRIES } from "./registry-brand.js";
 import type { AnyRouterCategoryHandler, RouterCategoryHandler } from "./types.js";
 
 const VALID_CATEGORIES = new Set<string>(["prompt", "command", "scheduled_wake"]);
@@ -10,6 +11,10 @@ function nullOptions<T extends object>(value: T): T {
 
 export class RouterHandlerRegistry<TResult = unknown> {
   private readonly handlers = new Map<IngressCategory, AnyRouterCategoryHandler<TResult>>();
+
+  constructor() {
+    GENUINE_HANDLER_REGISTRIES.add(this as RouterHandlerRegistry<unknown>);
+  }
 
   register(handler: AnyRouterCategoryHandler<TResult>): void {
     let category: unknown;

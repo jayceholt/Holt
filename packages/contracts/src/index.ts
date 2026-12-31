@@ -7,6 +7,7 @@ export * from "./control-plane.js";
 export * from "./guard.js";
 export * from "./ledger.js";
 export * from "./mailbox.js";
+export * from "./ingress-inbox.js";
 export * from "./memory.js";
 export * from "./trigger.js";
 export * from "./eval.js";

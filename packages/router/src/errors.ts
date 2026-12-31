@@ -2,6 +2,8 @@ import { isNonEmptyText, isPlainRecord, readOwnDataProperty } from "@holt/ingres
 
 export type RouterGuardErrorCode = "GUARD_DENIED" | "GUARD_ERROR";
 export type RouterDispatchErrorCode =
+  | "INBOX_ENQUEUE_FAILED"
+  | "INBOX_NOT_ACCEPTING"
   | "INVALID_MESSAGE"
   | "UNSUPPORTED_CATEGORY"
   | "DUPLICATE_HANDLER"
@@ -9,9 +11,11 @@ export type RouterDispatchErrorCode =
   | "INVALID_CONFIG"
   | "HANDLER_FAILED";
 export type RouterErrorCode = RouterGuardErrorCode | RouterDispatchErrorCode;
-export type RouterErrorPhase = "config" | "ingress" | "guard" | "dispatch" | "handler";
+export type RouterErrorPhase = "config" | "ingress" | "guard" | "dispatch" | "handler" | "enqueue";
 
 const phases: Record<RouterErrorCode, RouterErrorPhase> = {
+  INBOX_ENQUEUE_FAILED: "enqueue",
+  INBOX_NOT_ACCEPTING: "enqueue",
   INVALID_CONFIG: "config",
   DUPLICATE_GUARD: "config",
   DUPLICATE_HANDLER: "config",
