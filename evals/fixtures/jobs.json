@@ -1,0 +1,4 @@
+{
+  "src/jobs.ts": "export function schedule(attempt: number, limit: number, transient: boolean) {\n  if (!transient || attempt > limit) return null\n  return Math.min(1000, 100 * 2 ** attempt)\n}\n",
+  "test/jobs.test.ts": "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { schedule } from '../src/jobs.ts'\ntest('basic usage', () => assert.equal(schedule(1, 3, true), 100))\n"
+}

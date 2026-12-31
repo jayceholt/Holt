@@ -1,0 +1,4 @@
+{
+  "src/dispatch.ts": "export function parse(args: string[]) {\n  let verbose = false\n  const files: string[] = []\n  for (const arg of args) {\n    if (arg === '--verbose') verbose = true\n    else files.push(arg)\n  }\n  return { verbose, files }\n}\n",
+  "test/dispatch.test.ts": "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { parse } from '../src/dispatch.ts'\ntest('basic usage', () => assert.equal(parse(['-v']).verbose, true))\n"
+}
