@@ -24,7 +24,7 @@ const fast = { kind: "steer_worker", decision: { mode: "fast_table", action: "st
   sessionId: "old", activeTaskId: "Task", targetNodeId: "node", engine: "pi", matchedRouteKey: "dm", reason: "match" } } as const;
 const resume = { kind: "needs_llm", mode: "resume_session", reason: "session_match",
   sessionId: "old", matchedRouteKey: "dm", activeTasks: [running] } as const;
-const expired = { kind: "needs_llm", mode: "unmatched", reason: "expired_sticky_dm", activeTasks: [running] } as const;
+const expired = { kind: "needs_llm", mode: "unmatched", reason: "expired_sticky_dm", authorizedSessionId: "old", activeTasks: [running] } as const;
 const fresh = { kind: "needs_llm", mode: "new_session", reason: "explicit_new", activeTasks: [] } as const;
 const context: AssembledContext = {
   scope: "foreground_router", staticPrefixHash: "hash", systemStatic: ["system"],
@@ -76,20 +76,12 @@ function fixture(route: PromptRouteOutcome = resume) {
   return { calls, state, options, deliver };
 }
 
-for (const accepted of [true, false]) {
-  test(`fast steering accepted=${accepted} bypasses session and LLM`, async () => {
-    const { calls, state, options, deliver } = fixture(fast);
-    if (!accepted) state.receipt = { ...receipt, accepted, reason: "busy" };
-    const base = { ...target, routeMode: "fast_table" };
-    assert.deepEqual(await deliver({ ...options, interruptCurrentTool: true }), accepted
-      ? { ...base, kind: "steered_worker", receipt }
-      : { ...base, kind: "steer_rejected", reason: "worker_declined", workerReason: "busy" });
-    assert.deepEqual(calls, ["resolve", "id", "now", "steer"]);
-    assert.ok(Object.isFrozen(state.sent));
-    assert.deepEqual(state.sent, { steerId: "id", taskId: "Task", nodeId: "node",
-      guidance: input, interruptCurrentTool: true, createdAt: 3 });
-  });
-}
+test("fast delivery bypasses session, worker and LLM", async () => {
+  const { calls, deliver } = fixture(fast);
+  assert.deepEqual(await deliver(), { kind: "card_delivery_plan", routeMode: "fast_table", sessionId: "old",
+    plan: { kind: "direct", cardId: "Task", guidance: input } });
+  assert.deepEqual(calls, ["resolve"]);
+});
 
 test("explicit rejection stops at resolver and validates shape", async () => {
   const route = { kind: "explicit_task_unavailable", taskId: "absent", reason: "not_found" } as const;
@@ -133,8 +125,12 @@ test("dispatch preserves resolver order, deferred tasks and custom keyword order
   const f = fixture({ ...resume, reason: "task_not_running", activeTasks: [
     { ...running, status: "waiting_approval" }, { ...running, taskId: "A", status: "queued" }] });
   f.state.decide = () => dispatch;
-  assert.deepEqual(await f.deliver(), { ...dispatch, sessionId: "old", contextPrefixHash: "hash" });
-  assert.deepEqual(f.calls, slowCalls);
+  const result = await f.deliver();
+  assert.equal(result.kind, "card_delivery_plan");
+  assert.equal(result.plan.kind, "create");
+  assert.equal(result.plan.spec.preferred.engine, "agy");
+  assert.equal(result.contextPrefixHash, "hash");
+  assert.deepEqual(f.calls, [...slowCalls, "now"]);
   assert.deepEqual(f.state.request?.recallKeywords, ["b", "a"]);
   assert.deepEqual(f.state.request?.activeTaskSummaries, ["[Task] (waiting_approval, pi): ship", "[A] (queued, pi): ship"]);
 });
@@ -143,12 +139,10 @@ for (const route of [resume, expired]) {
   test(`authorized steering uses live session for ${route.reason}`, async () => {
     const f = fixture(route);
     f.state.decide = () => steer;
-    assert.deepEqual(await f.deliver(), { ...target, kind: "steered_worker", receipt,
+    assert.deepEqual(await f.deliver(), { sessionId: "old", kind: "card_delivery_plan",
+      plan: { kind: "direct", cardId: "Task", guidance: steer.guidance },
       routeMode: "llm_slow", contextPrefixHash: "hash" });
-    assert.deepEqual(f.calls, ["resolve", ...(route === expired ? ["session"] : []),
-      ...slowCalls.slice(1), "get", "id", "now", "steer"]);
-    assert.equal(f.state.sent?.guidance, steer.guidance);
-    assert.equal(f.state.sent?.interruptCurrentTool, false);
+    assert.deepEqual(f.calls, ["resolve", ...(route === expired ? ["session"] : []), ...slowCalls.slice(1), "get"]);
   });
 }
 
@@ -212,12 +206,12 @@ test("closed constructor rejects malformed dependencies, proxied callables and n
   const { options } = fixture();
   let reads = 0;
   for (const value of [null, new Proxy(options, {}), { ...options, extra: true },
-    { ...options, workerSteer: { get steer() { reads++; return options.workerSteer.steer; } } },
-    { ...options, workerSteer: { steer: new Proxy(options.workerSteer.steer, {}) } },
+    { ...options, workerSteer: { get steer() { reads++; return options.workerSteer!.steer; } } },
+    { ...options, workerSteer: { steer: new Proxy(options.workerSteer!.steer, {}) } },
     { ...options, createSessionId: new Proxy(options.createSessionId!, {}) },
     { ...options, now: new Proxy(options.now!, {}) },
     { ...options, get now() { reads++; return Date.now; } }, { ...options, interruptCurrentTool: 1 },
-    ...Object.keys(options).map(key => ({ ...options, [key]: undefined })), { ...options, taskLedger: { get: 2 } }]) {
+    ...Object.keys(options).filter(key => key !== "workerSteer").map(key => ({ ...options, [key]: undefined })), { ...options, taskLedger: { get: 2 } }]) {
     assert.throws(() => new PromptCategoryHandler(value as PromptCategoryHandlerOptions),
       (e: unknown) => e instanceof RouterDispatchError && e.code === "INVALID_CONFIG");
   }
@@ -234,9 +228,10 @@ test("resolver accessors and inconsistent mode/reason pairs fail before authoriz
 
 test("factory values validated lazily before use", async () => {
   for (const overrides of [{ createSessionId: () => " " }, { extractRecallKeywords: () => [""] },
-    { extractRecallKeywords: () => Array(2) }, { createSteerId: () => "" },
+    { extractRecallKeywords: () => Array(2) }, { createTaskId: () => "" },
     ...[-1, Infinity, 0.5, Number.MAX_SAFE_INTEGER + 1].map(n => ({ now: () => n }))]) {
-    const f = fixture("now" in overrides || "createSteerId" in overrides ? fast : fresh);
+    const f = fixture(fresh);
+    f.state.decide = () => dispatch;
     await assert.rejects(new PromptCategoryHandler({ ...f.options, ...overrides }).handle(message), TypeError);
     assert.equal(f.state.sent, undefined);
   }
@@ -286,19 +281,10 @@ test("malformed live task is a handler failure", async () => {
   }
 });
 
-test("worker receipt must be correlated and internally consistent", async () => {
-  for (const value of [new Proxy(receipt, {}), hostile(receipt, "accepted"), { ...receipt, accepted: 1 },
-    { ...receipt, accepted: false }, { ...receipt, reason: undefined }, { ...receipt, extra: 1 },
-    ...["steerId", "taskId", "nodeId"].map(key => ({ ...receipt, [key]: "wrong" }))]) {
-    const f = fixture(fast);
-    f.state.receipt = value;
-    await fails(f.options);
-  }
-});
-
-test("transport error propagates directly and is sanitized by orchestrator", async () => {
-  const error = new Error("private transport details");
-  await fails({ ...fixture(fast).options, workerSteer: { async steer() { throw error; } } }, error);
+test("LLM cannot request explicit broadcast", async () => {
+  const f = fixture();
+  f.state.decide = () => ({ kind: "explicit_broadcast", cardIds: ["A", "B"] });
+  await fails(f.options);
 });
 
 test("end-to-end RouterOrchestrator + PromptCategoryHandler + RouteResolver with real SQLite HoltStateStore", async t => {
@@ -349,9 +335,11 @@ test("end-to-end RouterOrchestrator + PromptCategoryHandler + RouteResolver with
     constraints: ["no mocks"], acceptanceCriteria: ["npm test passes"], expectedHorizon: "long", preferredEngine: "codex",
   };
   const r1 = await router.deliver(makePrompt("帮我重构 router"));
-  assert.equal(r1.kind, "dispatch_task");
-  assert.equal(r1.taskKind, "coding");
-  assert.equal(r1.expectedHorizon, "long");
+  assert.equal(r1.kind, "card_delivery_plan");
+  assert.ok(r1.sessionId);
+  assert.equal(r1.plan.kind, "create");
+  assert.equal(r1.plan.spec.taskKind, "coding");
+  assert.equal(r1.plan.spec.expectedHorizon, "long");
   assert.equal(assembleCalls, 1);
   assert.equal(decideCalls, 1);
 
@@ -364,17 +352,18 @@ test("end-to-end RouterOrchestrator + PromptCategoryHandler + RouteResolver with
   resolver.bindWorkerTask("feishu:dm:dm-1", "task-long");
 
   const r2 = await router.deliver(makePrompt("顺便补齐单测"));
-  assert.equal(r2.kind, "steered_worker");
+  assert.equal(r2.kind, "card_delivery_plan");
   assert.equal(r2.routeMode, "fast_table");
   assert.equal(assembleCalls, 1);
   assert.equal(decideCalls, 1);
-  assert.equal(steered.at(-1)?.guidance, "顺便补齐单测");
+  assert.equal(r2.plan.guidance, "顺便补齐单测");
 
   // 3) Advance clock past stickyUntil -> long-running task survives via expired_sticky_dm -> LLM disambiguates steer_task -> live verified!
   nowMs = 5000;
   nextDecision = { kind: "steer_task", taskId: "task-long", guidance: "继续补文档" };
   const r3 = await router.deliver(makePrompt("顺便把文档也更新下"));
-  assert.equal(r3.kind, "steered_worker");
+  assert.equal(r3.kind, "card_delivery_plan");
+  assert.equal(steered.length, 0);
   assert.equal(r3.routeMode, "llm_slow");
   assert.equal(r3.sessionId, r1.sessionId);
   assert.equal(assembleCalls, 2);
