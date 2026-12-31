@@ -1,6 +1,7 @@
+import { ApprovalRecovery, approvalSignal } from "./recovery.js";
 import { randomUUID } from "node:crypto";
 import type {
-  ApprovalRecord, AttemptId, PendingApproval, SafeToolProposal, SecretGuardResult,
+  ApprovalExecutionStore, ApprovalRecord, ApprovalStore, ResolveApprovalInput, AttemptId, PendingApproval, SafeToolProposal, SecretGuardResult,
   SubmitApprovalResult, TaskId, ToolArgs, WorkerPreToolInput, WorkerPreToolPort, WorkerPreToolVerdict,
 } from "@holt/contracts";
 import {
@@ -49,6 +50,43 @@ function toPendingApproval(record: ApprovalRecord): PendingApproval {
 }
 
 export class ApprovalGateManager implements WorkerPreToolPort {
+  private readonly delivered = new Set<string>();
+
+  // This bounded cache suppresses immediate HTTP retries. Durable replay uses the coordinator's stable event ID.
+  private rememberNotification(id: string) {
+    this.delivered.add(id);
+    if (this.delivered.size > 4096) this.delivered.delete(this.delivered.values().next().value!);
+  }
+
+  async recoverLocked(store: ApprovalStore, executionStore: ApprovalExecutionStore,
+    verifyCoordinatorOwnership: () => boolean) {
+    const { coordinator } = this.options;
+    if (store !== this.options.store) throw new Error("Approval store mismatch");
+    this.delivered.clear();
+    const errors: unknown[] = [];
+    const recovery = new ApprovalRecovery({ manager: this, approvalStore: store, executionStore,
+      verifyCoordinatorOwnership, clock: this.clock, coordinator: {
+        onApprovalWaiting: async signal => coordinator?.onApprovalWaiting(signal),
+        onApprovalResolved: async (resolution, options) => {
+          if (!coordinator) throw new Error("Approval coordinator required");
+          const result = await coordinator.onApprovalResolved(resolution, options);
+          this.rememberNotification(resolution.approvalId);
+          return result;
+        },
+      }, onRecoveryError(stage, error) { console.error("Approval recovery failed", stage); errors.push(error); } });
+    const report = await recovery.recoverOnStartup("all");
+    if (!report.ownershipVerified || errors.length) throw new AggregateError(errors, "Approval recovery failed");
+  }
+
+  async replayReady(id: string, store: ApprovalStore) {
+    const { coordinator } = this.options;
+    if (!coordinator || store !== this.options.store || this.delivered.has(id)) return;
+    const record = store.get(id);
+    if (record?.phase === "ready") await this.notify(async () => {
+      await coordinator.onApprovalResolved(approvalSignal(record), { preserveOwner: true });
+      this.rememberNotification(id);
+    });
+  }
   private readonly clock;
   private readonly generateApprovalId;
 
@@ -202,7 +240,7 @@ export class ApprovalGateManager implements WorkerPreToolPort {
     }
   }
 
-  async submitApproval(submission: AuthenticatedApprovalSubmission): Promise<SubmitApprovalResult> {
+  private async prepare(submission: AuthenticatedApprovalSubmission) {
     let failure = "Invalid approval submission";
     try {
       if (!isPlainObject(submission)) return invalid(failure);
@@ -214,7 +252,7 @@ export class ApprovalGateManager implements WorkerPreToolPort {
       if (!isToken36(approvalId) ||
           (decision !== "approve" && decision !== "reject" && decision !== "edit_args")) return invalid(failure);
 
-      const { store, authorizer, coordinator } = this.options;
+      const { store, authorizer } = this.options;
       let record;
       try {
         record = store.get(approvalId);
@@ -235,15 +273,51 @@ export class ApprovalGateManager implements WorkerPreToolPort {
         if (error) return invalid(error);
       }
       failure = "Approval resolution failed";
-      const result = store.resolve({ approvalId, source: "human", decision, actorId, now: this.clock,
-        ...(editedArgs && { editedArgs }) });
-      if (coordinator && (result.kind === "applied" || result.kind === "expired")) {
-        await this.notify(() => coordinator.onApprovalResolved(result.resolution));
-      }
-      return result;
+      const input: ResolveApprovalInput = { approvalId, source: "human", decision, actorId, now: this.clock,
+        ...(editedArgs && { editedArgs }) };
+      return { kind: "prepared" as const, record, input };
     } catch {
       return invalid(failure);
     }
+  }
+
+  private async resolved(result: SubmitApprovalResult) {
+    const { coordinator } = this.options;
+    if (coordinator && (result.kind === "applied" || result.kind === "expired")) {
+      await this.notify(async () => {
+        await coordinator.onApprovalResolved(result.resolution);
+        this.rememberNotification(result.resolution.approvalId);
+      });
+    }
+  }
+
+  async submitApproval(submission: AuthenticatedApprovalSubmission): Promise<SubmitApprovalResult> {
+    const prepared = await this.prepare(submission);
+    if (prepared.kind !== "prepared") return prepared;
+    try {
+      const result = this.options.store.resolve(prepared.input);
+      await this.resolved(result);
+      return result;
+    } catch { return invalid("Approval resolution failed"); }
+  }
+
+  async prepareDecision(submission: AuthenticatedApprovalSubmission, store: ApprovalStore & {
+    resolveInTx(input: ResolveApprovalInput, expected: ApprovalRecord): SubmitApprovalResult;
+  }) {
+    if (!this.options.authorizer || this.options.store !== store) return unavailable();
+    const prepared = await this.prepare(submission);
+    if (prepared.kind !== "prepared") return prepared;
+    const { record, input } = prepared;
+    if (input.decision === "reject" && record.phase === "pending") {
+      try {
+        if (computeProposalHash(record) !== record.proposalHash) return invalid("Invalid proposal hash");
+      } catch { return invalid("Invalid proposal hash"); }
+    }
+    let result: SubmitApprovalResult | undefined;
+    return { kind: "prepared" as const,
+      commit: () => result = store.resolveInTx(input, record),
+      afterCommit: async () => { if (result) await this.resolved(result); },
+    };
   }
 
   async resolveDue(limit = APPROVAL_SWEEP_LIMIT, options?: { deferReadyReplay?: boolean }): Promise<ResolveDueSummary> {
