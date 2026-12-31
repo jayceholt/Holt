@@ -8,6 +8,7 @@ Holt Router 入口编排、入站持久化缓冲与逻辑分车道调度（`Ingr
 
 | 你的目标 | 阅读入口 | 文档象限 |
 | :--- | :--- | :--- |
+| 查看 **M3 TaskCoordinator & Attempt 调度器**与 `CardSteerAdapter` 增量指导适配（PR `#40`–`#46`） | [PR #40–#46 M3 设计文档](../../docs/40-46-pr40-pr46-m3-task-coordinator-attempt.md) | **Explanation / Reference / ADR** |
 | 查看 **M2 CardRouter & Command/Wake** 双入口路由、9 类指令、隔离巡检与 V2 消费器（PR `#33`–`#39`） | [PR #33–#39 M2 设计文档](../../docs/33-39-pr33-pr39-m2-card-router-cmd-wake.md) | **Explanation / Reference / ADR** |
 | 查询 M2 `DefaultCardRouteResolver`、90/65 策略、20+ 业务拒绝码与 13 条不变量 | [M2 接口与错误码参考](../../docs/33-39-pr33-pr39-m2-card-router-cmd-wake.md#四详细设计与接口参考reference) | **Reference（Stripe-Style Spec）** |
 | 3 分钟端到端组装 `SqliteCardRoutingTxBridge`、`SqliteRoutingCommitter` 与 `CardRoutingConsumer` | [M2 端到端实操指南](../../docs/33-39-pr33-pr39-m2-card-router-cmd-wake.md#七实操指南how-to-recipes) | **How-To / Quickstart** |

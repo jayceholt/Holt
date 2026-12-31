@@ -1,3 +1,5 @@
+import type { AttemptId } from "./task-card.js";
+import type { QueuePriority } from "./task-coordinator.js";
 import type { RoutingOutcome } from "./card-routing.js";
 import type {
   ArtifactUri,
@@ -34,6 +36,10 @@ export interface SessionSettledEvent {
 
 /** State transition or artifact update emitted by a background worker task. */
 export interface TaskUpdatedEvent {
+  attemptId?: AttemptId;
+  revision?: number;
+  queuePosition?: number | null;
+  queuePriority?: QueuePriority;
   type: "task.updated";
   taskId: TaskId;
   sessionId: SessionId;
@@ -47,6 +53,7 @@ export interface TaskUpdatedEvent {
 
 /** Event requesting human confirmation before executing a risk-classified action. */
 export interface ApprovalRequestedEvent {
+  attemptId?: AttemptId;
   type: "approval.requested";
   approvalId: string;
   taskId: TaskId;
@@ -61,6 +68,7 @@ export interface ApprovalRequestedEvent {
 
 /** Event emitted once an approval request has been resolved. */
 export interface ApprovalResolvedEvent {
+  attemptId?: AttemptId;
   type: "approval.resolved";
   approvalId: string;
   taskId: TaskId;

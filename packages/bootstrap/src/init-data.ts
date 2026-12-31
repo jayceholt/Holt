@@ -1,3 +1,4 @@
+import { TASK_COORDINATOR_SCHEMA_DDL, installTaskCoordinatorContractChecks, verifyTaskCoordinatorSchema } from "./task-coordinator-schema.js";
 import { CARD_ROUTING_SCHEMA_DDL, installCardRoutingContractChecks, verifyCardRoutingSchema } from "./card-routing-schema.js";
 import { hasText, segment, installTaskCardContractChecks, verifyTaskCardSchema, TASK_CARD_SCHEMA_DDL } from "./task-card-schema.js";
 import fs from "node:fs";
@@ -287,6 +288,7 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
   const paths = resolveDataPaths(overrideRoot);
   const dirsToCreate = [
     paths.rootDir,
+    paths.worktreesDir,
     paths.spillDir,
     paths.sessionsDir,
     paths.tracesDir,
@@ -382,6 +384,17 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
       throw new Error("Unexpected schema migration at version 4");
     }
 
+    db.exec(TASK_COORDINATOR_SCHEMA_DDL);
+    installTaskCoordinatorContractChecks(db);
+    verifyTaskCoordinatorSchema(db);
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(5, "task_coordinator_schema", nowMs);
+
+    if (db.prepare("SELECT name FROM schema_migrations WHERE version = 5").get()?.name !== "task_coordinator_schema") {
+      throw new Error("Unexpected schema migration at version 5");
+    }
+
     const localNode: NodeDescriptor = {
       nodeId: "local",
       label: "Local Primary Node",
@@ -403,6 +416,10 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
       JSON.stringify(localNode.tags),
       localNode.lastHeartbeatAt,
     );
+
+    db.exec(`INSERT INTO scheduler_limits(scope_id, max_slots, workspace_refs_json)
+      VALUES ('*', 3, '[]'), ('local', 2, '["personal-agent"]')
+      ON CONFLICT(scope_id) DO NOTHING`);
 
     const tableRows = db
       .prepare(
