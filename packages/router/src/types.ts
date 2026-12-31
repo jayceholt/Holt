@@ -32,6 +32,7 @@ export interface RouterCategoryHandler<
   readonly category: TCategory;
   readonly handle: (
     message: IngressMessageByCategory[TCategory],
+    context?: import("./ingress-completion.js").IngressClaimContext,
   ) => Promise<TResult>;
 }
 

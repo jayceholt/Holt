@@ -30,3 +30,4 @@ export type { ApprovalResolution } from "./approval.js";
 export type { ApprovalResolution as ApprovalResolutionV1 } from "./control-plane.js";
 export type { ForegroundLlmPort } from "./worker-receipt.js";
 export type { ForegroundLlmPort as ForegroundLlmPortV1 } from "./foreground-llm.js";
+export * from "./ingress-completion.js";

@@ -33,3 +33,4 @@ export function computeCommandRequestHash(
 ): string {
   return "canonicalPath" in request ? controlHash(request) : coordinatorHash(request);
 }
+export * from "./ingress-completion-store.js";

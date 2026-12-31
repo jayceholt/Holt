@@ -531,7 +531,12 @@ export function validateInboundEnvelope(input: unknown): ValidationResult<Inboun
       }
       return desc.value;
     };
-    const cardId = readAnchor("cardId");
+    const legacy = readAnchor("cardId");
+    const explicit = readAnchor("explicitCardId");
+    if (legacy !== undefined && explicit !== undefined && legacy !== explicit) {
+      appendSafeError(errors, "Conflicting anchor.cardId and anchor.explicitCardId");
+    }
+    const cardId = explicit === undefined ? legacy : explicit;
     const explicitTaskId = readAnchor("explicitTaskId");
     const explicitBroadcast = readAnchor("explicitBroadcast");
     const explicitCommand = readAnchor("explicitCommand");
