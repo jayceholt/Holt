@@ -1,4 +1,5 @@
-import type { TimestampMs } from "./primitives.js";
+import type { NodeId, TimestampMs } from "./primitives.js";
+import type { WorkerEngine } from "./node.js";
 import type { CardId } from "./task-card.js";
 import type { CardCommand, CardRef, LifecycleCommand } from "./card-command.js";
 import type { CardCatalogPort, CardChoice, CardDelivery, CardDraft, CardInput, CardKind, RoutingOutcome, RoutingScope } from "./card-routing.js";
@@ -86,10 +87,18 @@ export interface CardInboxTx {
   rerouteQueued(command: Extract<CardCommand, { op: "reroute_msg" }>): RerouteTxResult;
   moveQueuedForMerge(source: CardRef, target: CardRef): number;
 }
+export type LifecycleApplyResult =
+  | { readonly ok?: true; readonly state: "applied" | "accepted"; readonly revision: number; readonly summary?: string }
+  | { readonly ok: false; readonly code: string; readonly message: string };
+
+export interface NodeCapabilityPort {
+  supports(nodeId: NodeId, engine: WorkerEngine): boolean;
+}
+
 export interface CardLifecycleTx {
   create(cardId: CardId, draft: CardDraft, kind: CardKind, operationSeq: number): CardRef & { readonly cardNo: string };
   reopen(target: CardRef, operationSeq: number): CardRef & { readonly cardNo: string };
-  apply(command: LifecycleCommand, operationSeq: number): { readonly state: "applied" | "accepted"; readonly revision: number; readonly summary?: string };
+  apply(command: LifecycleCommand, operationSeq: number): LifecycleApplyResult;
 }
 export interface IngressClaim {
   readonly inboxSeq: number;
