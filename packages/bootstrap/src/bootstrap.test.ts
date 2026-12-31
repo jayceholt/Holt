@@ -410,12 +410,15 @@ describe("initDataDir", () => {
     assert.equal(first.dbInitialized, true);
     assert.equal(first.walMode, "wal");
     assert.deepEqual(first.tables, [
+      "card_inbox",
       "eval_traces",
       "ingress_inbox",
       "mailbox_events",
       "nodes",
       "route_entries",
       "schema_migrations",
+      "task_attempts",
+      "task_cards",
       "task_ledger",
     ]);
 
@@ -457,7 +460,7 @@ describe("initDataDir", () => {
       const migrations = db
         .prepare("SELECT version, name FROM schema_migrations ORDER BY version")
         .all() as Array<{ version: number; name: string }>;
-      assert.equal(migrations.length, 2);
+      assert.equal(migrations.length, 3);
       assert.equal(migrations[0]?.version, 1);
       assert.equal(migrations[0]?.name, "phase0_initial_schema");
       assert.equal(migrations[1]?.version, 2);
@@ -534,7 +537,7 @@ describe("initDataDir", () => {
       const saved = dbAfter.prepare("SELECT label,last_heartbeat_at FROM nodes WHERE node_id='local'").get();
       assert.equal(saved?.label, "Customized");
       assert.equal(saved?.last_heartbeat_at, 42);
-      assert.equal(dbAfter.prepare("SELECT count(*) AS n FROM schema_migrations").get()?.n, 2);
+      assert.equal(dbAfter.prepare("SELECT count(*) AS n FROM schema_migrations").get()?.n, 3);
       const nodeCount = dbAfter
         .prepare("SELECT COUNT(*) AS cnt FROM nodes WHERE node_id = ?")
         .get("local") as { cnt: number };
@@ -612,7 +615,7 @@ describe("initDataDir", () => {
         VALUES ('saved','lane','fast','command','{}',1,1)`);
       initDataDir(root);
       assert.deepEqual(db.prepare("SELECT name FROM schema_migrations ORDER BY version").all()
-        .map((row) => row.name), ["phase0_initial_schema", "ingress_inbox_schema"]);
+        .map((row) => row.name), ["phase0_initial_schema", "ingress_inbox_schema", "task_card_inbox_schema"]);
       assert.equal(db.prepare("SELECT label FROM nodes WHERE node_id='custom'").get()?.label, "Saved");
       assert.equal(db.prepare("SELECT source_event_id FROM ingress_inbox").get()?.source_event_id, "saved");
 
@@ -828,6 +831,16 @@ describe("initDataDir", () => {
         tbl_name, name, ...db.prepare("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
           .all(name!).map((col) => col.name),
       ]), [
+        ["task_attempts", "idx_attempt_current", "card_id"],
+        ["task_attempts", "idx_attempt_history", "card_id", "created_at", "attempt_id"],
+        ["card_inbox", "idx_ci_claimed_card", "card_id"],
+        ["card_inbox", "idx_ci_direct_root", "ingress_seq"],
+        ["card_inbox", "idx_ci_ingress", "ingress_seq", "card_seq"],
+        ["card_inbox", "idx_ci_live_target", "ingress_seq", "card_id"],
+        ["card_inbox", "idx_ci_open", "card_id", "card_seq"],
+        ["card_inbox", "idx_ci_recovery", "lease_until"],
+        ["card_inbox", "idx_ci_root_target", "ingress_seq", "card_id"],
+        ["card_inbox", "idx_ci_winner", "ingress_seq"],
         ["eval_traces", "idx_eval_traces_recorded", "recorded_at"],
         ["ingress_inbox", "idx_inbox_lane_status_seq", "lane_key", "status", "inbox_seq"],
         ["ingress_inbox", "idx_inbox_pending", "priority", "inbox_seq"],
@@ -979,7 +992,7 @@ describe("cli", () => {
       const parsed = JSON.parse(result.stdout) as InitDataResult;
       assert.equal(parsed.paths.rootDir, expected);
       assert.equal(parsed.walMode, "wal");
-      assert.equal(parsed.tables.length, 7);
+      assert.equal(parsed.tables.length, 10);
       assert.equal(parsed.dbInitialized, true);
       assert.ok(fs.statSync(path.join(expected, "holt.sqlite")).isFile());
       assert.ok(fs.statSync(path.join(expected, "skills", "personal")).isDirectory());

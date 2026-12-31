@@ -7,6 +7,10 @@ import type {
 } from "./primitives.js";
 import type { WorkerEngine } from "./node.js";
 
+export interface ExplicitBroadcastAnchor {
+  readonly taskIds: readonly [TaskId, TaskId, ...TaskId[]];
+}
+
 /** Channel-carried hints used to anchor an inbound message to a session or task. */
 export interface RouteAnchor {
   clientSessionId?: SessionId;
@@ -14,6 +18,7 @@ export interface RouteAnchor {
   replyToMessageId?: string;
   explicitCommand?: "new" | "steer" | "status" | "cancel";
   explicitTaskId?: TaskId;
+  explicitBroadcast?: ExplicitBroadcastAnchor;
   explicitEngine?: WorkerEngine;
 }
 

@@ -40,7 +40,7 @@ function checkArtifacts(refs: unknown, task: TaskDispatch): asserts refs is Arti
   }
 }
 
-function decode(row: Record<string, unknown>): TaskRecord {
+export function decodeTaskRecord(row: Record<string, unknown>): TaskRecord {
   const dispatch = validateTaskDispatch({
     taskId: row.task_id,
     sessionId: row.session_id,
@@ -91,12 +91,12 @@ export class SqliteTaskLedgerStore implements TaskLedgerStore {
       JSON.stringify([...dispatch.memoryHints]), dispatch.createdAt, dispatch.createdAt,
     );
     if (!row) throw new Error("Task insert returned no row");
-    return decode(row);
+    return decodeTaskRecord(row);
   }
 
   get(taskId: TaskId): TaskRecord | undefined {
     const row = this.db.prepare(`SELECT ${columns} FROM task_ledger WHERE task_id = ?`).get(taskId);
-    return row && decode(row);
+    return row && decodeTaskRecord(row);
   }
 
   transition(
@@ -115,6 +115,9 @@ export class SqliteTaskLedgerStore implements TaskLedgerStore {
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      if (this.db.prepare("SELECT 1 FROM task_cards WHERE card_id = ?").get(taskId)) {
+        throw new Error(`Managed task ${taskId} must transition via SqliteTaskCardStore with Attempt fencing`);
+      }
       const current = this.get(taskId);
       if (!current) throw new Error(`Task not found: ${taskId}`);
 
@@ -127,7 +130,8 @@ export class SqliteTaskLedgerStore implements TaskLedgerStore {
       const result = this.db.prepare(`
         UPDATE task_ledger SET status = ?, updated_at = ?, summary = ?, artifact_refs_json = ?
         WHERE task_id = ? AND status = ?
-      `).run(toStatus, updatedAt, nextSummary, JSON.stringify(nextArtifacts), taskId, current.status);
+          AND NOT EXISTS (SELECT 1 FROM task_cards WHERE card_id = ?)
+      `).run(toStatus, updatedAt, nextSummary, JSON.stringify(nextArtifacts), taskId, current.status, taskId);
       if (Number(result.changes) !== 1) {
         throw new Error(`Concurrent state conflict transitioning task ${taskId} from ${current.status} to ${toStatus}`);
       }
@@ -153,13 +157,13 @@ export class SqliteTaskLedgerStore implements TaskLedgerStore {
   listBySession(sessionId: SessionId): TaskRecord[] {
     return this.db.prepare(`
       SELECT ${columns} FROM task_ledger WHERE session_id = ? ORDER BY created_at ASC, task_id ASC
-    `).all(sqliteText(sessionId)).map(decode);
+    `).all(sqliteText(sessionId)).map(decodeTaskRecord);
   }
 
   listByStatus(status: TaskStatus): TaskRecord[] {
     checkStatus(status);
     return this.db.prepare(`
       SELECT ${columns} FROM task_ledger WHERE status = ? ORDER BY updated_at ASC, task_id ASC
-    `).all(status).map(decode);
+    `).all(status).map(decodeTaskRecord);
   }
 }

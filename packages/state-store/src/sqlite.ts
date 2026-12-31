@@ -1,3 +1,4 @@
+import { tokenizeSql, verifyTaskCardSchema, type SqlToken } from "@holt/bootstrap";
 import type { DatabaseSync } from "node:sqlite";
 
 // Allow extra columns in newer schemas.
@@ -26,67 +27,6 @@ const tables = {
   },
 };
 
-type SqlToken =
-  | { readonly kind: "word" | "ident" | "str" | "punct"; readonly value: string };
-
-function tokenizeSql(sql: string): SqlToken[] {
-  const tokens: SqlToken[] = [];
-  let i = 0;
-  const isSqliteSpace = (c: string) =>
-    c === " " || c === "\t" || c === "\r" || c === "\n" || c === "\f" || c === "\uFEFF";
-  const isSqliteWordStart = (c: string) =>
-    (c >= "A" && c <= "Z") || (c >= "a" && c <= "z") || c === "_" || (c.charCodeAt(0) >= 0x80 && c !== "\uFEFF");
-  const isSqliteWordCont = (c: string) =>
-    isSqliteWordStart(c) || c === "\uFEFF" || (c >= "0" && c <= "9") || c === "$";
-  while (i < sql.length) {
-    const ch = sql[i]!;
-    if (isSqliteSpace(ch)) { i++; continue; }
-    if (ch === "-" && sql[i + 1] === "-") {
-      i += 2;
-      while (i < sql.length && sql[i] !== "\n") i++;
-      continue;
-    }
-    if (ch === "/" && sql[i + 1] === "*") {
-      i += 2;
-      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
-      i += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === "`") {
-      const quote = ch;
-      let val = "";
-      i++;
-      while (i < sql.length) {
-        if (sql[i] === quote) {
-          if (sql[i + 1] === quote) { val += quote; i += 2; continue; }
-          i++;
-          break;
-        }
-        val += sql[i++];
-      }
-      tokens.push({ kind: quote === "'" ? "str" : "ident", value: val });
-      continue;
-    }
-    if (ch === "[") {
-      const end = sql.indexOf("]", i + 1);
-      if (end < 0) return [];
-      tokens.push({ kind: "ident", value: sql.slice(i + 1, end) });
-      i = end + 1;
-      continue;
-    }
-    if (isSqliteWordStart(ch)) {
-      let j = i + 1;
-      while (j < sql.length && isSqliteWordCont(sql[j]!)) j++;
-      tokens.push({ kind: "word", value: sql.slice(i, j) });
-      i = j;
-      continue;
-    }
-    tokens.push({ kind: "punct", value: ch });
-    i++;
-  }
-  return tokens;
-}
-
 function isWord(tok: SqlToken | undefined, upper: string): boolean {
   return tok?.kind === "word" && tok.value.toUpperCase() === upper;
 }
@@ -95,47 +35,29 @@ function isIdentOrWord(tok: SqlToken | undefined, lower: string): boolean {
   return (tok?.kind === "word" || tok?.kind === "ident") && tok.value.toLowerCase() === lower;
 }
 
-function hasInboxIndexes(db: DatabaseSync): boolean {
-  const tableSql = db.prepare(
-    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ingress_inbox'",
-  ).get()?.sql;
-  if (typeof tableSql !== "string") return false;
-  const tableTokens = tokenizeSql(tableSql);
-  // Reject any non-BINARY collation clause anywhere in the table definition.
-  for (let i = 0; i < tableTokens.length; i++) {
-    if (isWord(tableTokens[i], "COLLATE")) {
-      const next = tableTokens[i + 1];
-      if (!next || next.value.toUpperCase() !== "BINARY") return false;
-    }
-  }
-  // Verify top-level column definition `inbox_seq INTEGER PRIMARY KEY AUTOINCREMENT`.
+function validTable(db: DatabaseSync, name: string, sequence?: string): boolean {
+  const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.sql;
+  if (typeof sql !== "string") return false;
+  const tokens = tokenizeSql(sql);
+  if (name !== "ingress_inbox" && !isWord(tokens.at(-1), "STRICT")) return false;
   let depth = 0;
-  let hasAutoincPk = false;
-  for (let i = 0; i < tableTokens.length; i++) {
-    const t = tableTokens[i]!;
-    if (t.kind === "punct" && t.value === "(") {
-      depth++;
-      if (depth === 1 &&
-          isIdentOrWord(tableTokens[i + 1], "inbox_seq") &&
-          isWord(tableTokens[i + 2], "INTEGER") &&
-          isWord(tableTokens[i + 3], "PRIMARY") &&
-          isWord(tableTokens[i + 4], "KEY") &&
-          isWord(tableTokens[i + 5], "AUTOINCREMENT")) {
-        hasAutoincPk = true;
-      }
-    } else if (t.kind === "punct" && t.value === ")") {
-      depth--;
-    } else if (depth === 1 && t.kind === "punct" && t.value === "," &&
-        isIdentOrWord(tableTokens[i + 1], "inbox_seq") &&
-        isWord(tableTokens[i + 2], "INTEGER") &&
-        isWord(tableTokens[i + 3], "PRIMARY") &&
-        isWord(tableTokens[i + 4], "KEY") &&
-        isWord(tableTokens[i + 5], "AUTOINCREMENT")) {
-      hasAutoincPk = true;
+  let found = !sequence;
+  for (const [i, token] of tokens.entries()) {
+    if (isWord(token, "COLLATE") && !isIdentOrWord(tokens[i + 1], "binary")) return false;
+    if (token.kind !== "punct") continue;
+    if (token.value === "(") depth++;
+    if (token.value === ")") depth--;
+    if (sequence && depth === 1 && (token.value === "(" || token.value === ",") &&
+        isIdentOrWord(tokens[i + 1], sequence) &&
+        ["INTEGER", "PRIMARY", "KEY", "AUTOINCREMENT"].every((word, j) => isWord(tokens[i + 2 + j], word))) {
+      found = true;
     }
   }
-  if (!hasAutoincPk) return false;
+  return found;
+}
 
+function hasInboxIndexes(db: DatabaseSync): boolean {
+  if (!validTable(db, "ingress_inbox", "inbox_seq")) return false;
   const indexes = db.prepare("PRAGMA index_list('ingress_inbox')").all();
   const xinfo = db.prepare("SELECT name, coll, key FROM pragma_index_xinfo(?)");
   function singleBinaryColumn(name: string, column: string): boolean {
@@ -162,9 +84,18 @@ function hasInboxIndexes(db: DatabaseSync): boolean {
 
 export function verifySchema(db: DatabaseSync): void {
   const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
-  const missing = Object.keys(tables).filter((name) => !table.get(name));
+  const missing = Object.keys(tables).filter(name => !table.get(name));
   if (missing.length) {
     throw new Error(`Holt database missing required tables: ${missing.join(", ")}. Run initDataDir first.`);
+  }
+  if (!table.get("schema_migrations")) throw new Error("Missing schema_migrations table");
+  const migration = db.prepare("SELECT 1 FROM schema_migrations WHERE version = ? AND name = ? COLLATE BINARY");
+  const names = ["phase0_initial_schema", "ingress_inbox_schema", "task_card_inbox_schema"];
+  for (const [i, name] of names.entries()) {
+    if (!migration.get(i + 1, name)) throw new Error(`Unexpected schema migration at version ${i + 1}`);
+  }
+  if (db.prepare("SELECT count(*) AS n FROM schema_migrations").get()?.n !== names.length) {
+    throw new Error("Unexpected schema migration count");
   }
   const info = db.prepare("SELECT name, type, pk FROM pragma_table_info(?)");
   for (const [name, columns] of Object.entries(tables)) {
@@ -178,6 +109,10 @@ export function verifySchema(db: DatabaseSync): void {
       throw new Error(`Incompatible Holt database schema for ${name}`);
     }
   }
+  if (db.prepare(`SELECT 1 FROM ingress_inbox WHERE inbox_seq NOT BETWEEN 1 AND 9007199254740990 LIMIT 1`).get()) {
+    throw new Error("Unsafe ingress_inbox sequence");
+  }
+  verifyTaskCardSchema(db);
 }
 
 // Node 22 truncates SQLite TEXT at NUL. Check in SQLite before trusting the

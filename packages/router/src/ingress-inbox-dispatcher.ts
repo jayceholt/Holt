@@ -1,3 +1,6 @@
+import { hasCardDeliveryPlanKind, isCardDeliveryPlanOutcome } from "./card-delivery-plan.js";
+import type { CardDeliveryPlanOutcome, CardPostedOutcome } from "./ports.js";
+import { validateCardDeliveryPlan, type IngressCardHandoffPort } from "@holt/contracts";
 import { types } from "node:util";
 import type {
   IngressInboxPriority, IngressInboxRecord, IngressInboxRecoveryResult,
@@ -6,6 +9,18 @@ import type {
 import { isPlainRecord, readOwnDataProperty, type UnifiedIngressMessage } from "@holt/ingress-adapter";
 import { RouterDispatchError, RouterError } from "./errors.js";
 import { deriveIngressRoutingMeta, snapshotIngressMessage } from "./ingress-lane.js";
+
+export type ProcessedResult<T> = T extends CardDeliveryPlanOutcome ? CardPostedOutcome : T;
+
+function isBusinessHandoffError(cause: unknown): boolean {
+  if (!cause || typeof cause !== "object" || types.isProxy(cause)) return false;
+  const name = readOwnDataProperty(cause, "name");
+  const code = readOwnDataProperty(cause, "code");
+  return name.present && !name.accessor && name.value === "CardHandoffError" &&
+    code.present && !code.accessor && typeof code.value === "string" &&
+    ["TARGET_NOT_FOUND", "TARGET_UNMANAGED", "TARGET_TERMINAL", "TARGET_SESSION_MISMATCH",
+      "DUPLICATE_DELIVERY"].includes(code.value);
+}
 
 export type IngressDispatcherState =
   | "idle" | "starting" | "running" | "stopping" | "stopped" | "faulted";
@@ -21,6 +36,7 @@ export interface IngressEnqueueReceipt {
 }
 
 export interface IngressInboxDispatcherOptions<TResult = unknown> {
+  readonly cardHandoff?: IngressCardHandoffPort;
   readonly store: IngressInboxStore;
   readonly dispatch: (message: UnifiedIngressMessage, record: IngressInboxRecord) => Promise<TResult>;
   readonly now?: () => number;
@@ -36,7 +52,7 @@ export interface IngressInboxDispatcherOptions<TResult = unknown> {
   readonly recoveryOlderThanMs?: number;
   readonly recoverOnStart?: boolean;
   readonly externalPollIntervalMs?: number;
-  readonly onProcessed?: (record: IngressInboxRecord, result: TResult) => void | Promise<void>;
+  readonly onProcessed?: (record: IngressInboxRecord, result: ProcessedResult<TResult>) => void | Promise<void>;
   readonly onError?: (record: IngressInboxRecord, sanitizedError: string, cause?: unknown) => void | Promise<void>;
 }
 
@@ -62,10 +78,10 @@ function callable<T>(value: T): T {
   return value;
 }
 
-function validateStore(store: IngressInboxStore) {
+function validateStore<T extends object>(store: T, methods: string[] = ["enqueue", "getBySeq",
+  "getBySourceEventId", "claimNext", "markDone", "markFailed", "recoverProcessing", "listByLane", "listPending"]) {
   if (!store || typeof store !== "object" || types.isProxy(store)) badConfig();
-  for (const key of ["enqueue", "getBySeq", "getBySourceEventId", "claimNext", "markDone",
-    "markFailed", "recoverProcessing", "listByLane", "listPending"]) {
+  for (const key of methods) {
     let owner: object | null = store;
     const seen = new Set<object>();
     while (owner && owner !== Object.prototype) {
@@ -130,10 +146,11 @@ function fireDetachedObserver(callback: () => void | Promise<void>) {
 }
 
 type PostSettlementEvent<TResult> =
-  | { readonly kind: "processed"; readonly record: IngressInboxRecord; readonly result: TResult }
+  | { readonly kind: "processed"; readonly record: IngressInboxRecord; readonly result: ProcessedResult<TResult> }
   | { readonly kind: "error"; readonly record: IngressInboxRecord; readonly code: string; readonly cause: unknown };
 
 export class IngressInboxDispatcher<TResult = unknown> {
+  private readonly cardHandoff: IngressCardHandoffPort | undefined;
   private readonly store: IngressInboxStore;
   private readonly dispatch: IngressInboxDispatcherOptions<TResult>["dispatch"];
   private readonly onProcessed: IngressInboxDispatcherOptions<TResult>["onProcessed"];
@@ -168,6 +185,8 @@ export class IngressInboxDispatcher<TResult = unknown> {
       if (field.present && field.accessor) badConfig();
       return (field.present ? field.value : undefined) as IngressInboxDispatcherOptions<TResult>[K];
     }
+    const handoff = option("cardHandoff");
+    if (handoff !== undefined) this.cardHandoff = validateStore(handoff, ["commit"]);
     this.store = validateStore(option("store"));
     this.dispatch = callable(option("dispatch"));
     const now = option("now");
@@ -428,6 +447,41 @@ export class IngressInboxDispatcher<TResult = unknown> {
       return this.settleFailed(callbackRecord, inboxSeq, attempts, safeCode(cause), cause);
     }
 
+    if (types.isProxy(result)) {
+      return this.settleFailed(
+        callbackRecord, inboxSeq, attempts, "HANDLER_EXECUTION_FAILED",
+        new TypeError("Proxy dispatch result is not allowed"),
+      );
+    }
+
+    if (hasCardDeliveryPlanKind(result)) {
+      const failed = (cause: unknown) =>
+        this.settleFailed(callbackRecord, inboxSeq, attempts, "HANDLER_EXECUTION_FAILED", cause);
+      if (!isCardDeliveryPlanOutcome(result)) return failed(new Error("Invalid card delivery plan"));
+      const validated = validateCardDeliveryPlan(result.plan);
+      if (!validated.ok) return failed(new Error(validated.errors.join(", ")));
+      if (!this.cardHandoff) return failed(new Error("Missing cardHandoff port"));
+
+      // Clock and post-commit errors propagate to the pump's fault handler.
+      const nowMs = this.readClock();
+      let outcome;
+      try {
+        outcome = this.cardHandoff.commit({ inboxSeq, sourceEventId, expectedAttempts: attempts },
+          validated.value, nowMs);
+      } catch (cause) {
+        if (isBusinessHandoffError(cause)) return failed(cause);
+        this.fault(cause);
+        return undefined;
+      }
+      if (outcome.kind === "stale_claim") return undefined;
+      const posted: CardPostedOutcome = Object.freeze({
+        kind: "card_posted", ingressSeq: inboxSeq,
+        deliveries: Object.freeze(outcome.deliveries.map(({ cardId, cardSeq }) => Object.freeze({ cardId, cardSeq }))),
+      });
+      // TypeScript cannot distribute the conditional over TResult from a runtime guard.
+      return { kind: "processed", record: callbackRecord, result: posted as ProcessedResult<TResult> };
+    }
+
     let settled: boolean;
     try {
       settled = this.store.markDone(inboxSeq, attempts, this.readClock());
@@ -436,7 +490,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
       this.fault(cause);
       return undefined;
     }
-    return settled ? { kind: "processed", record: callbackRecord, result } : undefined;
+    return settled ? { kind: "processed", record: callbackRecord, result: result as ProcessedResult<TResult> } : undefined;
   }
 
   private settleFailed(

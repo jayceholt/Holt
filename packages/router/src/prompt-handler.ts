@@ -1,3 +1,5 @@
+import { buildCreateCardDeliveryPlan, buildDirectCardDeliveryPlan, buildExplicitBroadcastPlan } from "./card-delivery-plan.js";
+import { computeStaticPrefixHash, type TaskCardDigest, type TaskId, type NodeId, type WorkerEngine, type StaticPrefixSpec } from "@holt/contracts";
 import { randomUUID } from "node:crypto";
 import { types } from "node:util";
 import { isValidArtifactUri, type AssembledContext, type ContextAssembler, type SessionId,
@@ -5,7 +7,7 @@ import { isValidArtifactUri, type AssembledContext, type ContextAssembler, type 
 import { isNonEmptyText, isPlainRecord, readOwnDataProperty, type UnifiedPromptMessage } from "@holt/ingress-adapter";
 import { RouterDispatchError } from "./errors.js";
 import type { ActiveTask, NeedsLlmOutcome, PromptChainResult, PromptRouteResolver,
-  RouterClock, RouterIntentLlmPort, WorkerSteerPort } from "./ports.js";
+  RouterCardCatalogPort, RouterClock, RouterIntentLlmPort, WorkerSteerPort } from "./ports.js";
 import type { RouterCategoryHandler } from "./types.js";
 
 export interface PromptCategoryHandlerOptions {
@@ -13,7 +15,14 @@ export interface PromptCategoryHandlerOptions {
   readonly taskLedger: Pick<TaskLedgerStore, "get">;
   readonly contextAssembler: Pick<ContextAssembler, "assemble">;
   readonly intentLlm: RouterIntentLlmPort;
-  readonly workerSteer: WorkerSteerPort;
+  readonly cardCatalog?: RouterCardCatalogPort;
+  readonly createTaskId?: () => TaskId;
+  readonly defaultNodeId?: NodeId;
+  readonly defaultEngine?: WorkerEngine;
+  readonly defaultModel?: string;
+  readonly defaultWorkspaceRef?: string;
+  readonly workerStaticPrefix?: StaticPrefixSpec;
+  readonly workerSteer?: WorkerSteerPort;
   readonly createSessionId?: () => SessionId;
   readonly createSteerId?: () => string;
   readonly now?: RouterClock;
@@ -95,17 +104,17 @@ function snapshot(route: NeedsLlmOutcome) {
     default: invalid();
   }
   const candidates = new Map<string, Readonly<Target & Pick<ActiveTask, "status" | "goal">>>();
-  let authorized = route.mode === "resume_session" ? text(route.sessionId) : undefined;
+  const authorized = route.mode === "resume_session" ? text(route.sessionId)
+    : route.mode === "unmatched" && route.reason === "expired_sticky_dm" ? text(route.authorizedSessionId) : undefined;
   const activeTasks = list(route.activeTasks, item => {
     const t = task(item);
     const { taskId, sessionId, nodeId, engine, goal } = t;
     const status = choice(t.status, "running", "queued", "waiting_approval");
-    if (route.mode === "unmatched" && route.reason === "expired_sticky_dm") authorized ??= sessionId;
     if (sessionId !== authorized || candidates.has(taskId)) invalid();
     candidates.set(taskId, { taskId, sessionId, nodeId, engine, status, goal });
     return { ...t, status };
   });
-  return { candidates, detached: { ...route, activeTasks } };
+  return { authorized, candidates, detached: { ...route, activeTasks } };
 }
 
 function detachEnvelope(envelope: UnifiedPromptMessage["envelope"]): Readonly<UnifiedPromptMessage["envelope"]> {
@@ -118,9 +127,15 @@ function detachEnvelope(envelope: UnifiedPromptMessage["envelope"]): Readonly<Un
   });
 }
 
-const ports = { routeResolver: "resolvePrompt", taskLedger: "get", contextAssembler: "assemble",
-  intentLlm: "decide", workerSteer: "steer" };
-const factories = ["createSessionId", "createSteerId", "now", "extractRecallKeywords"];
+const ports = [
+  ["routeResolver", "resolvePrompt"], ["taskLedger", "get"], ["contextAssembler", "assemble"],
+  ["intentLlm", "decide"], ["workerSteer", "steer"], ["cardCatalog", "get"], ["cardCatalog", "listActiveBySession"],
+] as const;
+const workerPrefix = Object.freeze({
+  staticPrefixHash: computeStaticPrefixHash(["holt-worker-static-v1"]),
+  promptVersion: "v1", toolsetVersion: "v1", staticInputsRef: "builtin://worker-static/v1",
+});
+const factories = ["createTaskId", "createSessionId", "createSteerId", "now", "extractRecallKeywords"];
 
 export class PromptCategoryHandler implements RouterCategoryHandler<"prompt", PromptChainResult> {
   readonly category = "prompt" as const;
@@ -128,8 +143,10 @@ export class PromptCategoryHandler implements RouterCategoryHandler<"prompt", Pr
 
   constructor(options: PromptCategoryHandlerOptions) {
     try {
-      const o = record(options, [...Object.keys(ports), ...factories, "interruptCurrentTool"].join(" "));
-      for (const [key, method] of Object.entries(ports)) {
+      const o = record(options, [...ports.map(([key]) => key), ...factories, "interruptCurrentTool",
+        "defaultNodeId", "defaultEngine", "defaultModel", "defaultWorkspaceRef", "workerStaticPrefix"].join(" "));
+      for (const [key, method] of ports) {
+        if ((key === "workerSteer" || key === "cardCatalog") && o[key] === undefined) continue;
         if (Array.isArray(o[key])) invalid();
         let port = o[key];
         while (port && typeof port === "object" && !types.isProxy(port) && !Object.hasOwn(port, method)) {
@@ -159,70 +176,88 @@ export class PromptCategoryHandler implements RouterCategoryHandler<"prompt", Pr
         return {
           kind: "explicit_task_unavailable",
           taskId: text(rawRoute.taskId),
-          reason: choice(rawRoute.reason, "not_found", "terminal", "binding_mismatch"),
+          reason: choice(rawRoute.reason, "not_found", "terminal", "binding_mismatch", "unmanaged"),
         };
+      case "explicit_broadcast":
+        return { kind: "card_delivery_plan", routeMode: "fast_table", sessionId: text(route.sessionId),
+          plan: buildExplicitBroadcastPlan(route.cardIds, envelope.text) };
       case "steer_worker": {
         const d = record(route.decision);
-        return this.steer("fast_table", { sessionId: text(d.sessionId), taskId: text(d.activeTaskId),
-          nodeId: text(d.targetNodeId), engine: engine(d.engine) }, envelope.text);
+        text(d.targetNodeId);
+        engine(d.engine);
+        return { kind: "card_delivery_plan", routeMode: "fast_table", sessionId: text(d.sessionId),
+          plan: buildDirectCardDeliveryPlan(text(d.activeTaskId), envelope.text) };
       }
       case "needs_llm": break;
       default: return invalid();
     }
 
-    const { candidates, detached } = snapshot(route);
+    const { authorized, candidates, detached } = snapshot(route);
     const sessionId = detached.mode === "resume_session" ? detached.sessionId : text((o.createSessionId ?? randomUUID)());
     const latestInput = envelope.text;
     const terms = o.extractRecallKeywords ? list(o.extractRecallKeywords(latestInput), text)
       : latestInput.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-    const activeTaskSummaries = Array.from(candidates.values(), t =>
+    const source = route.activeCards ?? (o.cardCatalog
+      ? (authorized ? o.cardCatalog.listActiveBySession(authorized) : []) : undefined);
+    const cardIds = new Set<TaskId>();
+    const activeCards = source === undefined ? undefined : list(source, (item): TaskCardDigest => {
+      const c = record(item, "cardId sessionId status scopeSummary paths");
+      const cardId = text(c.cardId);
+      if (cardIds.has(cardId) || c.sessionId !== authorized) invalid();
+      cardIds.add(cardId);
+      return { cardId, sessionId: text(c.sessionId), status: choice(c.status, "queued", "running", "waiting_approval"),
+        scopeSummary: text(c.scopeSummary), paths: list(c.paths, string) };
+    });
+    const catalogInput = activeCards ? { activeCards } : {};
+    const activeTaskSummaries = activeCards?.map(c => `[${c.cardId}] (${c.status}): ${c.scopeSummary}`) ?? Array.from(candidates.values(), t =>
       `[${t.taskId}] (${t.status}, ${t.engine}): ${t.goal}`);
     const decoded = context(await o.contextAssembler.assemble({ scope: "foreground_router", sessionId,
       latestInput, recallKeywords: [...new Set(terms)].slice(0, 8), activeTaskSummaries }));
     const contextPrefixHash = decoded.staticPrefixHash;
-    const d = record(await o.intentLlm.decide({ envelope: detachEnvelope(envelope), route: detached, context: decoded }));
+    const d = record(await o.intentLlm.decide({
+      envelope: detachEnvelope(envelope), context: decoded, ...catalogInput,
+      route: activeCards ? { ...detached, activeTasks: [], activeCards } : detached,
+    }));
     const base = { sessionId, contextPrefixHash };
-    const reason = "reason" in d ? { reason: text(d.reason) } : {};
+    if ("reason" in d) text(d.reason);
     switch (d.kind) {
       case "quick_chat":
         closed(d, "kind reply");
         return { kind: d.kind, ...base, reply: text(d.reply) };
       case "dispatch_task":
         closed(d, "kind taskKind goal constraints acceptanceCriteria expectedHorizon preferredEngine reason");
-        return { kind: d.kind, ...base, taskKind: text(d.taskKind), goal: text(d.goal),
-          constraints: list(d.constraints, text), acceptanceCriteria: list(d.acceptanceCriteria, text),
-          expectedHorizon: choice(d.expectedHorizon, "short", "long"), ...reason,
-          ...("preferredEngine" in d ? { preferredEngine: engine(d.preferredEngine) } : {}) };
+        return { kind: "card_delivery_plan", routeMode: "llm_slow", ...base,
+          plan: buildCreateCardDeliveryPlan({
+            taskId: text((o.createTaskId ?? randomUUID)()), sessionId, nodeId: o.defaultNodeId ?? "local",
+            engine: "preferredEngine" in d ? engine(d.preferredEngine) : o.defaultEngine ?? "pi",
+            model: o.defaultModel ?? "gpt-6.3-astra", workspaceRef: o.defaultWorkspaceRef ?? "workspace:default",
+            prefix: o.workerStaticPrefix ?? workerPrefix, guidance: latestInput, createdAt: time((o.now ?? Date.now)()),
+            taskKind: text(d.taskKind), goal: text(d.goal), constraints: list(d.constraints, text),
+            acceptanceCriteria: list(d.acceptanceCriteria, text), expectedHorizon: choice(d.expectedHorizon, "short", "long"),
+          }) };
       case "steer_task": {
         // TODO(router-llm-disambiguation): Revisit provisional LLM task/session disambiguation and require explicit user clarification for ambiguous follow-ups before steering.
         closed(d, "kind taskId guidance reason");
         const taskId = text(d.taskId), guidance = text(d.guidance);
         const candidate = candidates.get(taskId);
         const rejected = { kind: "steer_rejected", routeMode: "llm_slow", ...base, reason: "target_unavailable" } as const;
-        if (candidate?.status !== "running") return rejected;
+        if (!authorized || (activeCards ? !cardIds.has(taskId) : candidate?.status !== "running")) return rejected;
         const raw = o.taskLedger.get(taskId);
         if (raw === undefined) return rejected;
         const live = task(raw);
-        if (live.taskId !== taskId || live.sessionId !== candidate.sessionId || live.status !== "running"
-          || live.nodeId !== candidate.nodeId || live.engine !== candidate.engine) return rejected;
-        return this.steer("llm_slow", candidate, guidance, contextPrefixHash);
+        if (live.taskId !== taskId || live.sessionId !== authorized ||
+            (candidate && (live.nodeId !== candidate.nodeId || live.engine !== candidate.engine))) return rejected;
+        const active = (status: string) => ["queued", "running", "waiting_approval"].includes(status);
+        if (activeCards ? !active(live.status) : live.status !== "running") return rejected;
+        if (o.cardCatalog) {
+          const card = o.cardCatalog.get(taskId);
+          if (!card || card.cardId !== taskId || card.sessionId !== authorized ||
+              !active(card.status)) return rejected;
+        }
+        return { kind: "card_delivery_plan", routeMode: "llm_slow", sessionId: authorized, contextPrefixHash,
+          plan: buildDirectCardDeliveryPlan(taskId, guidance) };
       }
       default: return invalid();
     }
-  }
-
-  private async steer(routeMode: "fast_table" | "llm_slow", target: Target, guidance: string,
-    contextPrefixHash?: string): Promise<PromptChainResult> {
-    const { taskId, nodeId, sessionId, engine } = target;
-    const o = this.options;
-    const steerId = text((o.createSteerId ?? randomUUID)());
-    const msg = Object.freeze({ steerId, taskId, nodeId, guidance,
-      interruptCurrentTool: o.interruptCurrentTool ?? false, createdAt: time((o.now ?? Date.now)()) });
-    const r = record(await o.workerSteer.steer(msg), "steerId taskId nodeId accepted reason");
-    if (r.steerId !== steerId || r.taskId !== taskId || r.nodeId !== nodeId || typeof r.accepted !== "boolean") invalid();
-    const base = { routeMode, sessionId, taskId, nodeId, engine, ...(contextPrefixHash ? { contextPrefixHash } : {}) };
-    if (!r.accepted) return { kind: "steer_rejected", ...base, reason: "worker_declined", workerReason: text(r.reason) };
-    if ("reason" in r) invalid();
-    return { kind: "steered_worker", ...base, receipt: { steerId, taskId, nodeId, accepted: true } };
   }
 }
