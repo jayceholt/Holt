@@ -173,3 +173,26 @@ test("SSE remembers only the last 512 distinct events with IDs", () => {
   assert.equal(events.length, 514);
   unsubscribe();
 });
+
+test("workspace receipt validation and explicit same-origin ACK", async () => {
+  const attemptId = "a".repeat(32);
+  const eventId = "wr1." + attemptId + ".1.1";
+  const receipt = { type: "receipt.ready", eventId, attemptId, taskId: "t", sessionId: "s", phase: "done",
+    outcome: "settled", timestamp: 1, report: "ok", artifactRefs: ["artifact://node/t/attempts/" + attemptId + "/x"],
+    tokenUsage: { inputTokens: 0, outputTokens: null, cacheReadTokens: 2 } };
+  let posts = 0;
+  const client = createHttpMvpClient({ async fetchImpl(url, options) {
+    if (options?.method === "POST") {
+      assert.equal(url, "/v1/receipts/" + eventId + "/ack");
+      posts++;
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ ...workspace, receipts: [receipt] });
+  } });
+  await client.getWorkspace();
+  receipt.artifactRefs = ["javascript:alert(1)"];
+  await assert.rejects(client.getWorkspace());
+  assert.equal(posts, 0);
+  await client.ackReceipt(eventId);
+  assert.equal(posts, 1);
+});

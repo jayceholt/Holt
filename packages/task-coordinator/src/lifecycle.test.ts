@@ -301,9 +301,11 @@ if (parentPort && workerData?.race) {
     });
     assert.equal(repair().revokedClaimAttempts, 0);
     f.request();
+    assert.equal(repair().revokedClaimAttempts, 0);
+    assert.equal(f.db.prepare("SELECT status FROM card_inbox").get()?.status, "claimed");
+    f.control.time += f.policy.leaseMs;
     assert.equal(repair().revokedClaimAttempts, 1);
     assert.equal(f.db.prepare("SELECT status FROM card_inbox").get()?.status, "queued");
-    f.control.time = 110;
     await f.coordinator.resolveApproval(decision);
     await f.submit("B");
     f.db.prepare("DELETE FROM task_queue WHERE attempt_id=?").run(f.fence.attemptId);
@@ -581,3 +583,11 @@ if (parentPort && workerData?.race) {
     assert.equal(f.attempt().status, "waiting_approval");
   });
 }
+
+test("queue repair does not implicitly replay or dispatch", async t => {
+  const f = await fixture(t, true);
+  assert.equal(f.lifecycle.repairQueuesAndClaims().starting.length, 1);
+  assert.equal(f.starts.length, 0);
+  assert.equal((await f.lifecycle.replayOutboundMailbox()).started, 1);
+  assert.equal((await f.lifecycle.replayOutboundMailbox()).started, 0);
+});

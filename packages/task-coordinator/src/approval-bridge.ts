@@ -3,7 +3,7 @@ import type {
   ApprovalClock, ApprovalCoordinatorPort, ApprovalExecutionPath, ApprovalExecutionStore,
   ApprovalResolved, ApprovalResumeIntent, ApprovalResumeReceipt, ApprovalRunFence, ApprovalStore,
   ApprovalWaitingSignal, AttemptId, CancelWaitingTaskInput, JsonValue, RiskClassifierPort, RiskLevel, SafeToolProposal,
-  SecretGuardPort, TaskId, ToolArgs,
+  SecretGuardPort, TaskId, ToolArgs, WorkerRunBinding,
 } from "@holt/contracts";
 
 interface Attempt {
@@ -30,6 +30,7 @@ export interface ToolExecutionRequest extends Attempt {
   readonly approvalId: string;
   readonly toolName: string;
   readonly args: ToolArgs;
+  readonly signal?: AbortSignal;
   readonly proposal: SafeToolProposal;
   readonly runFence: ApprovalRunFence;
 }
@@ -50,6 +51,8 @@ export interface TaskCoordinatorApprovalBridgeOptions {
 
 type ToolResult = Readonly<Record<string, JsonValue>>;
 interface ExecutionInput extends Attempt {
+  readonly binding?: WorkerRunBinding;
+  readonly signal?: AbortSignal;
   readonly approvalId: string;
   readonly path: ApprovalExecutionPath;
   readonly runFence?: ApprovalRunFence;
@@ -225,7 +228,7 @@ export class TaskCoordinatorApprovalBridge implements ApprovalCoordinatorPort {
     return released;
   }
 
-  async onApprovalResolved(signal: ApprovalResolved): Promise<ApprovalResumeReceipt> {
+  async onApprovalResolved(signal: ApprovalResolved, options?: { preserveOwner?: boolean }): Promise<ApprovalResumeReceipt> {
     const { approvalId, taskId, attemptId } = signal;
     const { approvalStore, executionStore, hotSessions } = this.options;
     const record = approvalStore.get(approvalId);
@@ -255,16 +258,35 @@ export class TaskCoordinatorApprovalBridge implements ApprovalCoordinatorPort {
       }
       if (binding.status !== "waiting_approval") return ineligible;
       let session = hotSessions.get(taskId, attemptId);
+      let lost = false;
       if (session && session.runFence !== binding.runFence) return { kind: "ignored", reason: "stale_fence" };
       if (session && this.clock() - record.requestedAt < executionStore.hotGraceMs) {
         if (await session.wake(approvalId) === "accepted") return { kind: "resumed_hot", taskId };
+        lost = true;
         session = hotSessions.get(taskId, attemptId);
         if (session && session.runFence !== binding.runFence) return { kind: "ignored", reason: "stale_fence" };
       }
-      if (!await this.releaseFence(signal, binding.runFence, waiting, !session)) return ineligible;
+      const managed = executionStore.isManagedTask?.(taskId);
+      if (options?.preserveOwner || (managed && !session && !lost)) return ineligible;
+      if (!await this.releaseFence(signal, binding.runFence, waiting, managed ? lost : !session)) return ineligible;
     }
     if (!await this.dispatchCold(signal)) return { kind: "ignored", reason: "already_consumed" };
     return { kind: "queued_fast", taskId };
+  }
+
+  createApprovalResolver(executeTool: ExecutionInput["executeTool"]) {
+    return async ({ binding, approvalId, path }: {
+      binding: WorkerRunBinding; approvalId: string; path: ApprovalExecutionPath;
+    }, signal: AbortSignal) => {
+      const { taskId, attemptId } = binding.fence;
+      if (!this.options.secretGuard || !this.options.riskClassifier) throw new Error("Missing approval verification");
+      const outcome = await this.claimAndExecute({ taskId, attemptId, approvalId, path, binding,
+        runFence: binding.approvalRunFence, signal, executeTool });
+      if (outcome.kind === "blocked") throw new Error(outcome.reason);
+      if (outcome.kind === "executed" || outcome.kind === "denied" || outcome.kind === "downgraded") {
+        return { approvalId, result: outcome.result };
+      }
+    };
   }
 
   async claimAndExecute(input: ExecutionInput) {
@@ -284,7 +306,9 @@ export class TaskCoordinatorApprovalBridge implements ApprovalCoordinatorPort {
     const nextFence = input.runFence ?? (path === "cold" ? this.generateRunFence() : undefined);
     if (!nextFence) return { kind: "rejected", reason: "stale_or_ineligible" } as const;
     const key = { approvalId, taskId, attemptId };
-    const claimed = executionStore.claimApprovedExecution({ ...key, path, nextFence, now: this.clock });
+    if (input.signal?.aborted) return { kind: "rejected", reason: "stale_or_ineligible" } as const;
+    const claimed = executionStore.claimApprovedExecution({ ...key, path, nextFence, now: this.clock,
+      ...(input.binding && { binding: input.binding }) });
     const waiting = this.waiting.get(approvalId);
     if (!claimed.ok) {
       // SQLite rechecks attempt, waiting status, deadline and the worker's original fence.
@@ -305,7 +329,7 @@ export class TaskCoordinatorApprovalBridge implements ApprovalCoordinatorPort {
     if (claimed.outcome === "downgrade") {
       return { kind: "downgraded", result: claimed.result!, preview: input.buildDowngradePreview?.(proposal), runFence } as const;
     }
-    const result = await input.executeTool({ ...key, toolName: record.toolName, args: claimed.effectiveArgs!, proposal, runFence });
+    const result = await input.executeTool({ ...key, ...(input.signal && { signal: input.signal }), toolName: record.toolName, args: claimed.effectiveArgs!, proposal, runFence });
     const completed = executionStore.completeApprovedExecution({ ...key, runFence, result, now: this.clock });
     return { kind: completed ? "executed" : "stale_completion", result, runFence } as const;
   }

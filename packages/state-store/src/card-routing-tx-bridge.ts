@@ -1,6 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { SqliteCoordinatorStore, retireAttemptInTx } from "./coordinator-store.js";
+import { SqliteCoordinatorCardInboxTx } from "./attempt-store.js";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import {
+  DEFAULT_COORDINATOR_POLICY, isGitOid, type StaticPrefixSpec, type CoordinatorAttempt, type AttemptId,
   isValidSegmentId, makeScopeKey, type CardCatalogPort, type CardCommand, type CardDraft, type CardId,
   type CardInboxTx, type CardInput, type CardKind, type CardLifecycleTx, type CardRef,
   type CardRouteProjection, type LifecycleApplyResult, type LifecycleCommand, type NodeId,
@@ -8,7 +11,27 @@ import {
 } from "@holt/contracts";
 import { inImmediateTx, registerDbOwner } from "./transaction.js";
 
+export interface ManagedCardPlan {
+  readonly baseOid: string;
+  readonly workspaceRef: string;
+  readonly model: string;
+  readonly prefix: StaticPrefixSpec;
+  readonly prefixManifestRef: string;
+}
+
+function validatePlan(plan: ManagedCardPlan) {
+  if (!isGitOid(plan?.baseOid) || typeof plan.prefix?.staticPrefixHash !== "string" ||
+      !/^[0-9a-f]{64}$/.test(plan.prefix.staticPrefixHash) ||
+      [plan.workspaceRef, plan.model, plan.prefixManifestRef, plan.prefix.promptVersion,
+        plan.prefix.toolsetVersion, plan.prefix.staticInputsRef].some(v => typeof v !== "string" || !v.trim())) {
+    throw new RangeError("Invalid managed card plan");
+  }
+  return plan;
+}
+
 export interface SqliteCardRoutingTxBridgeOptions {
+  managedPlan?: ManagedCardPlan | ((input: { cardId: CardId; kind: CardKind; triggerId?: string }) => ManagedCardPlan);
+  queueAgingMs?: number;
   db: DatabaseSync;
   defaultNodeId?: NodeId;
   defaultEngine?: WorkerEngine;
@@ -143,11 +166,13 @@ export function unwrapBridgeForScope<T extends object>(port: T, scope: RoutingSc
 type MessageCommand = Extract<CardCommand, { op: "withdraw_msg" | "reroute_msg" }>;
 
 export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycleTx, CardInboxTx {
+  private readonly coordinator: SqliteCoordinatorStore;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
 
   constructor(private readonly options: SqliteCardRoutingTxBridgeOptions) {
     this.db = options.db;
+    this.coordinator = new SqliteCoordinatorStore(this.db);
     this.now = options.now ?? Date.now;
     registerDbOwner(this, this.db);
   }
@@ -237,29 +262,136 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
     });
   }
 
+  private plan(cardId: string, kind: CardKind, triggerId?: string) {
+    const source = this.options.managedPlan;
+    if (source === undefined) return;
+    return validatePlan(typeof source === "function" ? source({ cardId, kind, triggerId }) : source);
+  }
+
+  private publish(taskId: string, now: number, mergedInto?: string) {
+    const { attempts } = this.coordinator;
+    const skip = new Set([taskId]);
+    if (mergedInto) skip.add(mergedInto);
+    attempts.recomputeQueuePositions(now, this.options.queueAgingMs ?? DEFAULT_COORDINATOR_POLICY.queueAgingMs, skip);
+    attempts.emitTaskUpdated(taskId, now);
+    if (mergedInto && this.coordinator.getCurrentAttempt(mergedInto)) attempts.emitTaskUpdated(mergedInto, now);
+  }
+
+  private schedule(id: string, node: string, engine: string, model: string, now: number,
+    baseOid: string, manifest?: string) {
+    const attemptId = randomBytes(16).toString("hex");
+    this.attempt(id, attemptId, node, engine, model, now);
+    this.db.prepare(`INSERT INTO task_attempt_schedules
+      (attempt_id,task_id,attempt_no,engine,workspace_ref,base_oid,status,slot_phase,created_at,updated_at)
+      SELECT ?,task_id,(SELECT coalesce(max(attempt_no),0)+1 FROM task_attempt_schedules WHERE task_id=?),
+        ?,workspace_ref,?,'queued','free',?,? FROM task_ledger WHERE task_id=?`)
+      .run(attemptId, id, engine, baseOid, now, now, id);
+    if (manifest !== undefined) {
+      this.db.prepare(`INSERT INTO task_card_schedules(task_id,current_attempt_id,prefix_manifest_ref) VALUES(?,?,?)
+        ON CONFLICT(task_id) DO UPDATE SET current_attempt_id=excluded.current_attempt_id,
+          prefix_manifest_ref=excluded.prefix_manifest_ref`)
+        .run(id, attemptId, manifest);
+    } else {
+      this.db.prepare("UPDATE task_card_schedules SET current_attempt_id=? WHERE task_id=?").run(attemptId, id);
+    }
+    this.db.prepare(`UPDATE task_ledger SET status='queued',node_id=?,engine=?,summary=NULL,artifact_refs_json='[]',
+      active_attempt_id=NULL,run_fence=NULL,updated_at=max(updated_at,?) WHERE task_id=?`).run(node, engine, now, id);
+    this.db.prepare("INSERT INTO task_queue(attempt_id,priority,enqueued_at) VALUES(?,0,?)").run(attemptId, now);
+    return attemptId;
+  }
+
+  private applyPlan(cardId: string, plan: ManagedCardPlan) {
+    this.db.prepare("UPDATE task_ledger SET workspace_ref=? WHERE task_id=?").run(plan.workspaceRef, cardId);
+    const prefix = plan.prefix;
+    this.db.prepare(`UPDATE task_cards SET preferred_model=?,static_prefix_hash=?,prompt_version=?,toolset_version=?,
+      static_inputs_ref=CASE WHEN task_kind='inspection' AND static_inputs_ref LIKE 'wake:%'
+        THEN static_inputs_ref ELSE ? END WHERE card_id=?`)
+      .run(plan.model, prefix.staticPrefixHash, prefix.promptVersion, prefix.toolsetVersion, prefix.staticInputsRef, cardId);
+  }
+
+  private restart(row: Row, old: CoordinatorAttempt, node: string, engine: string, now: number) {
+    const kind = row.task_kind === "inspection" ? "inspection" : "interactive";
+    const ref = String(row.static_inputs_ref);
+    const plan = this.plan(old.taskId, kind, kind === "inspection" && ref.startsWith("wake:") ? ref.slice(5) : undefined);
+    if (plan) this.applyPlan(old.taskId, plan);
+    this.schedule(old.taskId, node, engine, plan?.model ?? String(row.model ?? row.preferred_model), now,
+      plan?.baseOid ?? old.baseOid, plan?.prefixManifestRef);
+  }
+
+  private busy(id: string) {
+    return !!this.db.prepare(`SELECT 1 FROM task_approval_bindings WHERE attempt_id=? AND state='executing'
+      UNION ALL SELECT 1 FROM approval_requests WHERE attempt_id=? AND phase='started'`).get(id, id);
+  }
+
+  private retire(old: CoordinatorAttempt, status: "cancelled" | "superseded", now: number) {
+    retireAttemptInTx(this.db, old, status, now);
+    new SqliteCoordinatorCardInboxTx(this.db).revokeAttemptClaims(old);
+    const { taskId, attemptId, nodeId, runEpoch } = old;
+    if (nodeId && old.slotPhase !== "free") this.coordinator.attempts.emitStop({ taskId, attemptId, nodeId, runEpoch }, now);
+    if (status === "cancelled") this.db.prepare(`UPDATE task_ledger SET status='cancelled',active_attempt_id=NULL,run_fence=NULL,
+      updated_at=max(updated_at,?) WHERE task_id=?`).run(now, taskId);
+  }
+
+  takeoverUnmanagedCard(cardId: CardId, plan: ManagedCardPlan, nowMs?: TimestampMs):
+    { cardId: CardId; attemptId: AttemptId; revision: number } {
+    validatePlan(plan);
+    return this.atomic(() => {
+      const now = nowMs ?? this.now();
+      const row = this.db.prepare(selectCard + " WHERE c.card_id=? AND l.status='queued'").get(cardId);
+      if (!row || this.coordinator.getCurrentAttempt(cardId) || this.db.prepare(`
+        SELECT 1 FROM card_inbox WHERE card_id=? AND status='claimed'
+        UNION ALL SELECT 1 FROM approval_requests WHERE task_id=? AND phase IN ('pending','ready','started')
+        UNION ALL SELECT 1 FROM task_approval_bindings JOIN task_attempts USING(attempt_id)
+          WHERE card_id=? AND state IN ('pending','ready','executing')`).get(cardId, cardId, cardId)) {
+        throw new RangeError("Card unavailable for takeover");
+      }
+      this.db.prepare(`UPDATE task_approval_bindings SET state='void' WHERE state='closed'
+        AND attempt_id IN (SELECT attempt_id FROM task_attempts WHERE card_id=?)`).run(cardId);
+      const revision = this.bump({ cardId, revision: Number(row.revision) }, this.defaultKey());
+      this.db.prepare(`UPDATE task_attempts SET phase='superseded',updated_at=max(updated_at,?)
+        WHERE card_id=? AND phase<>'superseded'`).run(now, cardId);
+      this.applyPlan(cardId, plan);
+      const attemptId = this.schedule(cardId, String(row.node_id), String(row.engine), plan.model, now,
+        plan.baseOid, plan.prefixManifestRef);
+      this.publish(cardId, now);
+      return { cardId, attemptId, revision };
+    });
+  }
+
   private insert(key: string, input: SeedCard) {
     const { cardId, cardNo, title, brief, paths = [], kind = "interactive", triggerId, nowMs = this.now(),
-      nodeId = this.options.defaultNodeId ?? "local", engine = this.options.defaultEngine ?? "pi",
-      model = this.options.defaultModel ?? "default", workspaceId = this.options.workspaceId ?? "default" } = input;
-    const staticInputsRef = kind === "inspection" && triggerId ? "wake:" + triggerId : "inputs-" + cardId;
+      nodeId = this.options.defaultNodeId ?? "local", engine = this.options.defaultEngine ?? "pi" } = input;
+    const plan = this.plan(cardId, kind, triggerId);
+    const model = input.model ?? this.options.defaultModel ?? plan?.model ?? "default";
+    const workspaceId = input.workspaceId ?? this.options.workspaceId ?? plan?.workspaceRef ?? "default";
+    const staticInputsRef = kind === "inspection" && triggerId ? "wake:" + triggerId : plan?.prefix.staticInputsRef ?? "inputs-" + cardId;
     const { summary } = encodeMeta({ cardNo, title, brief });
     this.db.prepare(`INSERT INTO task_ledger(task_id,session_id,node_id,engine,status,goal,constraints_json,
       workspace_ref,memory_hints_json,created_at,updated_at) VALUES(?,?,?,?,'queued',?,'[]',?,'[]',?,?)`)
       .run(cardId, key, nodeId, engine, brief, workspaceId, nowMs, nowMs);
     this.db.prepare(`INSERT INTO task_cards(card_id,task_kind,expected_horizon,scope_summary,paths_json,
       acceptance_json,preferred_engine,preferred_model,static_prefix_hash,prompt_version,toolset_version,static_inputs_ref)
-      VALUES(?,?,'short',?,?,'["complete"]',?,?,?,'v1','v1',?)`)
-      .run(cardId, kind, summary, JSON.stringify(paths), engine, model, "0".repeat(64), staticInputsRef);
+      VALUES(?,?,'short',?,?,'["complete"]',?,?,?,?,?,?)`)
+      .run(cardId, kind, summary, JSON.stringify(paths), engine, model, plan?.prefix.staticPrefixHash ?? "0".repeat(64),
+        plan?.prefix.promptVersion ?? "v1", plan?.prefix.toolsetVersion ?? "v1", staticInputsRef);
+    if (plan) {
+      this.schedule(cardId, nodeId, engine, model, nowMs, plan.baseOid, plan.prefixManifestRef);
+      this.publish(cardId, nowMs);
+      return;
+    }
     this.attempt(cardId, 1, nodeId, engine, model, nowMs);
   }
 
-  private attempt(id: string, rev: number, node: string, engine: string, model: string, now: number) {
+  private attempt(id: string, revisionOrId: number | AttemptId, node: string, engine: string, model: string, now: number) {
+    const legacy = typeof revisionOrId === "number";
+    const attemptId = legacy ? randomUUID() : revisionOrId;
+    const worktreeRef = legacy ? "wt-" + id + "-" + revisionOrId : "a-" + attemptId;
     this.db.prepare(`INSERT INTO task_attempts(attempt_id,card_id,card_revision,node_id,engine,model,
       worktree_ref,phase,prefix_json,created_at,updated_at)
       SELECT ?,card_id,revision,?,?,?,?, 'preparing',json_object('staticPrefixHash',static_prefix_hash,
         'promptVersion',prompt_version,'toolsetVersion',toolset_version,'staticInputsRef',static_inputs_ref),?,?
       FROM task_cards WHERE card_id=?`)
-      .run(randomUUID(), node, engine, model, "wt-" + id + "-" + rev, now, now, id);
+      .run(attemptId, node, engine, model, worktreeRef, now, now, id);
   }
 
   private find(ref: { cardId: CardId; revision: number }, scopeKey?: string) {
@@ -285,7 +417,7 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
     return this.reopenScoped(target, operationSeq, this.defaultKey());
   }
 
-  private reopenScoped(rawTarget: CardRef, _operationSeq: number, scopeKey?: string) {
+  private reopenScoped(rawTarget: CardRef, _operationSeq: number, scopeKey?: string, deferPublish = false) {
     const target = readCardRef(rawTarget);
     return this.atomic(() => {
       const row = this.find(target, scopeKey);
@@ -304,7 +436,11 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
         .run(now, target.cardId);
       this.db.prepare("UPDATE task_attempts SET phase='superseded',updated_at=max(updated_at,?) WHERE card_id=? AND phase<>'superseded'")
         .run(now, target.cardId);
-      this.attempt(target.cardId, revision, String(row.node_id), String(row.engine),
+      const old = this.coordinator.getCurrentAttempt(target.cardId);
+      if (old) {
+        this.restart(row, old, String(row.node_id), String(row.engine), now);
+        if (!deferPublish) this.publish(target.cardId, now);
+      } else this.attempt(target.cardId, revision, String(row.node_id), String(row.engine),
         String(row.model ?? row.preferred_model), now);
       return { cardId: target.cardId, cardNo: meta.cardNo, revision };
     });
@@ -322,7 +458,21 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
       const row = this.find(source, scopeKey);
       if (!row) return { ok: false, code: "stale_revision", message: "Card revision mismatch" };
       const now = this.now();
+      const old = this.coordinator.getCurrentAttempt(cardId);
+      if (old && (this.busy(old.attemptId) || projection(row).state === "archived" ||
+          ((command.op === "archive" || command.op === "merge_cards") && old.slotPhase !== "free"))) {
+        return { ok: false, code: "card_busy", message: "Card is busy or terminal" };
+      }
       if (command.op === "stop") {
+        if (old) {
+          if (old.attemptId !== command.expectedAttemptId) {
+            return { ok: false, code: "stale_attempt", message: "Attempt mismatch" };
+          }
+          this.retire(old, "cancelled", now);
+          const revision = this.bump(source, scopeKey);
+          this.publish(cardId, now);
+          return { state: "accepted", revision };
+        }
         if (row.attempt_id !== command.expectedAttemptId) {
           return { ok: false, code: "stale_attempt", message: "Attempt mismatch" };
         }
@@ -350,7 +500,7 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
             return { ok: false, code: "target_unavailable", message: "Unavailable merge target" };
           }
           if (command.reopenTarget && projection(target).state === "archived") {
-            targetRevision = this.reopenScoped(targetRef, operationSeq, scopeKey).revision;
+            targetRevision = this.reopenScoped(targetRef, operationSeq, scopeKey, !!old).revision;
           } else {
             targetRevision = this.bump(targetRef, scopeKey);
             this.db.prepare(`UPDATE task_attempts SET card_revision=?,updated_at=max(updated_at,?)
@@ -358,6 +508,7 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
           }
         }
         const revision = this.bump(source, scopeKey);
+        if (old) this.retire(old, "cancelled", now);
         const meta = metadata(row);
         const encoded = encodeMeta({
           cardNo: meta.cardNo, title: meta.title, brief: meta.brief,
@@ -375,12 +526,22 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
         }
         this.db.prepare(`UPDATE task_attempts SET phase='closed',updated_at=max(updated_at,?)
           WHERE card_id=? AND phase IN ('preparing','ready')`).run(now, cardId);
+        if (old) this.publish(cardId, now, mergedInto);
         return { state: "applied", revision: targetRevision ?? revision };
       }
-      const node = command.op === "reassign" ? command.nodeId : String(row.attempt_node ?? row.node_id);
-      const engine = command.engine ?? String(row.attempt_engine ?? row.engine);
-      if (command.op === "reassign" && row.attempt_node === node && row.attempt_engine === engine) {
+      const currentNode = String(row.attempt_node ?? row.node_id);
+      const currentEngine = String(row.attempt_engine ?? row.engine);
+      const node = command.op === "reassign" ? command.nodeId : currentNode;
+      const engine = command.engine ?? currentEngine;
+      if (command.op === "reassign" && currentNode === node && currentEngine === engine) {
         return { state: "applied", revision: expectedRevision };
+      }
+      if (old) {
+        const revision = this.bump(source, scopeKey);
+        this.retire(old, "superseded", now);
+        this.restart(row, old, node, engine, now);
+        this.publish(cardId, now);
+        return { state: "accepted", revision };
       }
       const revision = this.bump(source, scopeKey);
       this.db.prepare(`UPDATE task_attempts SET phase='superseded',updated_at=max(updated_at,?)
@@ -396,7 +557,22 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
     return this.appendScoped(target, input, this.defaultKey());
   }
 
+  private wake(taskId: string, cardSeq: number | bigint, now: number) {
+    const current = this.coordinator.getCurrentAttempt(taskId);
+    if (current?.status !== "running" || current.slotPhase !== "held" || !current.nodeId || !current.runEpoch) return;
+    const { attemptId, nodeId, runEpoch } = current;
+    this.coordinator.attempts.enqueueMailboxOnce({
+      eventId: JSON.stringify(["attempt.wake", attemptId, runEpoch, "card_inbox", Number(cardSeq)]),
+      direction: "outbound", taskId, nodeId, createdAt: now,
+      payload: { kind: "attempt.wake", fence: { taskId, attemptId, nodeId, runEpoch }, reason: "card_inbox" },
+    });
+  }
+
   private appendScoped(rawTarget: CardRef, input: CardInput, scopeKey?: string) {
+    return this.atomic(() => this.appendInTx(rawTarget, input, scopeKey));
+  }
+
+  private appendInTx(rawTarget: CardRef, input: CardInput, scopeKey?: string) {
     const target = readCardRef(rawTarget);
     const guidance = input.kind === "prompt" ? input.envelope.text : input.wake.eventSummary;
     const now = this.now();
@@ -410,6 +586,7 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
           WHERE c.card_id=? AND c.revision=? AND ${active}`)
         .run(input.originSeq, guidance, now, now, target.cardId, target.revision);
     if (!result.changes) throw new RangeError("Unavailable delivery target");
+    this.wake(target.cardId, result.lastInsertRowid, now);
     return { cardId: target.cardId, originSeq: input.originSeq, messageRevision: 1 };
   }
 
@@ -459,8 +636,9 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
     const updated = this.db.prepare(`UPDATE card_inbox SET status='rerouted',rerouted_to_card_id=?,updated_at=max(updated_at,?)
       WHERE card_seq=? AND status='queued'`).run(id, now, seq);
     if (!updated.changes) throw new RangeError("Message no longer queued");
-    this.db.prepare(`INSERT INTO card_inbox(ingress_seq,card_id,parent_seq,mode,guidance,status,created_at,updated_at)
+    const moved = this.db.prepare(`INSERT INTO card_inbox(ingress_seq,card_id,parent_seq,mode,guidance,status,created_at,updated_at)
       SELECT ingress_seq,?,card_seq,mode,guidance,'queued',updated_at,updated_at FROM card_inbox WHERE card_seq=?`).run(id, seq);
+    this.wake(id, moved.lastInsertRowid, now);
   }
 
   rerouteQueued(command: Extract<MessageCommand, { op: "reroute_msg" }>): RerouteTxResult {

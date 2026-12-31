@@ -1,3 +1,4 @@
+import type { ReceiptReadyEvent } from "./worker-receipt.js";
 import type { ApprovalTimeoutPolicy } from "./approval.js";
 import type { AttemptId } from "./task-card.js";
 import type { QueuePriority } from "./task-coordinator.js";
@@ -126,6 +127,7 @@ export interface NodeHeartbeatEvent {
 
 /** Discriminated union of all control-plane events streamed to clients and adapters. */
 export type ControlPlaneEvent =
+  | ReceiptReadyEvent
   | RoutingResultEvent
   | RoutingExpiredEvent
   | SessionDeltaEvent

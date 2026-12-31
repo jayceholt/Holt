@@ -138,13 +138,17 @@ export class ApprovalGateManager implements WorkerPreToolPort {
       const proposalHash = computeProposalHash(call);
       failure = "Approval persistence failed";
       const created = store.createRequest({ ...call, proposalHash, timeoutPolicy, runFence,
-        approvalId: this.generateApprovalId(), nowMs: this.clock() });
+        approvalId: this.generateApprovalId(), nowMs: this.clock(),
+        ...(Object.hasOwn(input, "binding") && { binding: field(input, "binding"), now: this.clock }) });
       if (!isPlainObject(created)) return deny(failure);
       const createdKind = dataValue(created, "kind");
       if (createdKind === "conflict") return deny("Approval request conflict");
       if (createdKind === "unavailable") return deny("Approval unavailable");
       if (createdKind !== "created" && createdKind !== "existing") return deny(failure);
       const record = field(created as { readonly record: ApprovalRecord }, "record");
+      if (record.phase === "done" || record.phase === "void" || record.phase === "uncertain") {
+        return deny("APPROVAL_ALREADY_CONSUMED");
+      }
       if (createdKind === "created" && coordinator) {
         await this.notify(() => coordinator.onApprovalWaiting({
           approvalId: record.approvalId, taskId: record.taskId, attemptId: record.attemptId,
@@ -242,7 +246,7 @@ export class ApprovalGateManager implements WorkerPreToolPort {
     }
   }
 
-  async resolveDue(limit = APPROVAL_SWEEP_LIMIT): Promise<ResolveDueSummary> {
+  async resolveDue(limit = APPROVAL_SWEEP_LIMIT, options?: { deferReadyReplay?: boolean }): Promise<ResolveDueSummary> {
     const { store, coordinator } = this.options;
     let due;
     try {
@@ -274,7 +278,9 @@ export class ApprovalGateManager implements WorkerPreToolPort {
         }
         if (result.kind === "applied") {
           resolved++;
-          if (coordinator) await this.notify(() => coordinator.onApprovalResolved(result.resolution));
+          if (coordinator && (!options?.deferReadyReplay || timeoutPolicy === "auto_cancel")) {
+            await this.notify(() => coordinator.onApprovalResolved(result.resolution));
+          }
         }
       }
     }

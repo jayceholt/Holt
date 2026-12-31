@@ -238,6 +238,21 @@ export function renderChatPanel(s: UiState) {
   </div>`;
 }
 
+function reports(s: UiState, task: TaskCard) {
+  return (s.snapshot.receipts ?? []).filter(r => r.taskId === task.taskId).map(r => {
+    const usage = r.tokenUsage;
+    const outcome = { settled: "已结案", progress: "进度", continue_card_inbox: "继续处理",
+      invalid: "已隔离", stale: "已失效" }[r.outcome];
+    return `<section class="box receipt">
+      <strong>#${esc(task.taskId)} · ${engines[r.engine ?? task.engine]} · ${outcome} / ${esc(r.phase)}</strong>
+      <div class="mono">Attempt ${esc(r.attemptId)}</div><p class="flow">${esc(r.report)}</p>
+      ${r.artifactRefs.map((ref, i) => `<a class="link" download href="/v1/receipts/${encodeURIComponent(r.eventId)}/artifacts/${i}">已验证产物 · ${esc(ref)}</a>`).join("")}
+      <div class="mono">Tokens · 输入 ${usage.inputTokens ?? "未知"} · 输出 ${usage.outputTokens ?? "未知"} · 缓存 ${usage.cacheReadTokens ?? "未知"}</div>
+      <button class="primary mini" data-action="ackReceipt" data-id="${esc(r.eventId)}"${s.busy || s.syncing ? " disabled" : ""}>确认收到汇报</button>
+    </section>`;
+  }).join("");
+}
+
 export function renderTaskPanel(s: UiState) {
   const tasks = s.snapshot.tasks;
   const active = tasks.filter(t => !t.archived).length;
@@ -247,7 +262,7 @@ export function renderTaskPanel(s: UiState) {
     <div class="pagehead row spread"><h1>${titles.tasks}</h1>
       ${tabs("tab", { active: "活跃队列 · " + active, archived: "已归档 · " + (tasks.length - active) }, s.taskTab)}
     </div>
-    <div class="jobs">${visible.map(t => job(s, t)).join("") || (archived ? empty("archive", "暂无归档任务") :
+    <div class="jobs">${visible.map(t => job(s, t) + reports(s, t)).join("") || (archived ? empty("archive", "暂无归档任务") :
       empty("tasks", "暂无活跃任务", "在对话中交代一项任务，就能在这里跟踪进度。"))}</div>
   </div>`;
 }
@@ -385,6 +400,7 @@ function taskDrawer(s: UiState, task: TaskCard) {
     <div class="mono">#${esc(id)}</div>
     <section class="block"><h3>任务目标</h3><p class="flow">${esc(task.goal)}</p></section>
     <section class="block"><h3>进展摘要</h3><p class="flow">${esc(task.summary || "暂无进展")}</p></section>
+    ${reports(s, task)}
     ${evidence(task)}
     ${timeline(s, task)}
     ${running && !s.live ? button("advance", id, "推进下一步", "ghost mini advance", "play", busy) : ""}

@@ -1,3 +1,5 @@
+import { SqliteWorkerRunStore } from "./worker-run-store.js";
+import { validateWorkerRunBinding, type WorkerRunBinding, type WorkerEngine, type WorkerCheckpointPort } from "@holt/contracts";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import {
   isValidSegmentId, validateCardClaimToken, type AttemptId, type CardClaimToken,
@@ -101,6 +103,13 @@ export function decodeCardInboxRow(row: Row): CardInboxRecord {
   });
 }
 
+export type FencedClaimResult =
+  | { readonly kind: "claimed"; readonly token: CardClaimToken; readonly guidance: string }
+  | { readonly kind: "empty" }
+  | { readonly kind: "blocked_head"; readonly retryAt?: TimestampMs }
+  | { readonly kind: "stale_fence" };
+
+const legacyAttempt = "NOT EXISTS (SELECT 1 FROM main.worker_runs wr WHERE wr.attempt_id = ?)";
 const owned = `card_seq = ? AND card_id = ? AND attempt_id = ? AND claim_epoch = ?
   AND status = 'claimed'`;
 const eligible = `EXISTS (
@@ -145,20 +154,72 @@ export class SqliteCardInboxStore implements CardInboxStore {
     segment(cardId);
     segment(attemptId);
     const until = deadline(nowMs, leaseMs);
+    return inImmediateTx(this.db, () => this.isLegacyAttempt(attemptId)
+      ? this.claimInTx(cardId, attemptId, nowMs, until)?.token : undefined);
+  }
+
+  private isLegacyAttempt(attemptId: AttemptId) {
+    return !!this.db.prepare(`SELECT 1 WHERE ${legacyAttempt}`).get(attemptId);
+  }
+
+  private claimInTx(cardId: CardId, attemptId: AttemptId, nowMs: number, until: number) {
+    // Include claimed rows in the head selection so a busy head blocks later deliveries.
+    const row = this.db.prepare(`UPDATE card_inbox SET status = 'claimed', attempt_id = ?,
+      claim_epoch = claim_epoch + 1, lease_until = ?, updated_at = max(updated_at, ?)
+      WHERE card_seq = (SELECT card_seq FROM card_inbox
+        WHERE card_id = ? AND status IN ('queued','claimed') ORDER BY card_seq LIMIT 1)
+        AND status = 'queued' AND ${eligible}
+      RETURNING card_seq, ingress_seq, card_id, attempt_id, claim_epoch, mode, guidance`)
+      .get(attemptId, until, nowMs, cardId, attemptId);
+    return this.finishClaim(row, nowMs);
+  }
+
+  private finishClaim(row: Row | undefined, nowMs: number) {
+    if (!row) return undefined;
+    this.db.prepare(`UPDATE card_inbox SET status = 'withdrawn', withdraw_reason = 'broadcast_lost',
+      updated_at = max(updated_at, ?) WHERE ingress_seq = ?
+      AND status = 'queued'`).run(nowMs, row.ingress_seq!);
+    return { token: claim(row), guidance: String(row.guidance) };
+  }
+
+  claimNextFenced(binding: WorkerRunBinding, engine: WorkerEngine, now: Clock, leaseMs: number): FencedClaimResult {
+    const checked = validateWorkerRunBinding(binding);
+    if (!checked.ok) throw new RangeError(checked.errors.join(", "));
     return inImmediateTx(this.db, () => {
-      // Include claimed rows in the head selection so a busy head blocks later deliveries.
-      const row = this.db.prepare(`UPDATE card_inbox SET status = 'claimed', attempt_id = ?,
-        claim_epoch = claim_epoch + 1, lease_until = ?, updated_at = max(updated_at, ?)
-        WHERE card_seq = (SELECT card_seq FROM card_inbox
-          WHERE card_id = ? AND status IN ('queued','claimed') ORDER BY card_seq LIMIT 1)
-          AND status = 'queued' AND ${eligible}
-        RETURNING card_seq, ingress_seq, card_id, attempt_id, claim_epoch, mode`)
-        .get(attemptId, until, nowMs, cardId, attemptId);
-      if (!row) return undefined;
-      this.db.prepare(`UPDATE card_inbox SET status = 'withdrawn', withdraw_reason = 'broadcast_lost',
-        updated_at = max(updated_at, ?) WHERE ingress_seq = ?
-        AND status = 'queued'`).run(nowMs, row.ingress_seq!);
-      return claim(row);
+      const time = typeof now === "function" ? now() : now;
+      if (!new SqliteWorkerRunStore(this.db).isRunFenceActiveInTx(checked.value, engine, time)) return { kind: "stale_fence" };
+      const { taskId, attemptId } = checked.value.fence;
+      const head = this.db.prepare(`SELECT card_seq, status, applying_at, lease_until FROM card_inbox WHERE card_id = ?
+        AND status IN ('queued','claimed') ORDER BY card_seq LIMIT 1`).get(taskId);
+      if (!head) return { kind: "empty" };
+      if (head.status === "claimed") {
+        const row = this.db.prepare(`UPDATE card_inbox SET attempt_id = ?, claim_epoch = claim_epoch + 1,
+          lease_until = ?, updated_at = max(updated_at, ?)
+          WHERE card_seq = ? AND card_id = ? AND status = 'claimed' AND applying_at IS NULL
+            AND lease_until <= ? AND claim_epoch < 9007199254740991 AND ${eligible}
+          RETURNING card_seq, ingress_seq, card_id, attempt_id, claim_epoch, mode, guidance`)
+          .get(attemptId, deadline(time, leaseMs), time, head.card_seq!, taskId, time, attemptId);
+        const result = this.finishClaim(row, time);
+        if (result) return { kind: "claimed", ...result };
+        if (head.applying_at === null && typeof head.lease_until === "number") {
+          return { kind: "blocked_head", retryAt: head.lease_until };
+        }
+        return { kind: "blocked_head" };
+      }
+      const result = this.claimInTx(taskId, attemptId, time, deadline(time, leaseMs));
+      return result ? { kind: "claimed", ...result } : { kind: "stale_fence" };
+    });
+  }
+
+  beginApplyFenced(binding: WorkerRunBinding, engine: WorkerEngine, token: CardClaimToken, now: Clock) {
+    const checked = validateWorkerRunBinding(binding);
+    if (!checked.ok) throw new RangeError(checked.errors.join(", "));
+    return inImmediateTx(this.db, () => {
+      const time = typeof now === "function" ? now() : now;
+      if (!new SqliteWorkerRunStore(this.db).isRunFenceActiveInTx(checked.value, engine, time)) return false;
+      const key = fence(token);
+      return key[1] === checked.value.fence.taskId && key[2] === checked.value.fence.attemptId &&
+        this.applyInTx(key, time);
     });
   }
 
@@ -169,8 +230,8 @@ export class SqliteCardInboxStore implements CardInboxStore {
       const row = this.db.prepare(`UPDATE card_inbox SET claim_epoch = claim_epoch + 1,
         lease_until = ?, updated_at = max(updated_at, ?) WHERE ${owned}
         AND applying_at IS NULL AND lease_until <= ? AND claim_epoch < 9007199254740991
-        AND ${eligible} RETURNING card_seq, card_id, attempt_id, claim_epoch`)
-        .get(until, nowMs, ...key, nowMs, key[2]);
+        AND ${eligible} AND ${legacyAttempt} RETURNING card_seq, card_id, attempt_id, claim_epoch`)
+        .get(until, nowMs, ...key, nowMs, key[2], key[2]);
       return row && claim(row);
     });
   }
@@ -178,20 +239,28 @@ export class SqliteCardInboxStore implements CardInboxStore {
   beginApply(token: CardClaimToken, nowMs: TimestampMs) {
     const key = fence(token);
     integer(nowMs, 0);
-    return inImmediateTx(this.db, () => !!this.db.prepare(`UPDATE card_inbox
+    return inImmediateTx(this.db, () => this.isLegacyAttempt(key[2]) && this.applyInTx(key, nowMs));
+  }
+
+  private applyInTx(key: ReturnType<typeof fence>, nowMs: number) {
+    return !!this.db.prepare(`UPDATE card_inbox
       SET applying_at = ?, lease_until = NULL, updated_at = max(updated_at, ?)
       WHERE ${owned} AND applying_at IS NULL AND lease_until > ?
         AND EXISTS (SELECT 1 FROM task_attempts a JOIN task_ledger l ON l.task_id = a.card_id
           WHERE a.card_id = card_inbox.card_id AND a.attempt_id = card_inbox.attempt_id
             AND a.phase = 'ready' AND l.status = 'running')
-      RETURNING card_seq`).get(nowMs, nowMs, ...key, nowMs));
+      RETURNING card_seq`).get(nowMs, nowMs, ...key, nowMs);
   }
 
   markActed(token: CardClaimToken, receiptId: string, nowMs: TimestampMs) {
     integer(nowMs, 0);
+    const key = fence(token);
+    // Worker claims may reuse an epoch after recovery. Only fenced receipt settlement
+    // can mark those rows acted, since an M1 token alone cannot identify the run.
     return !!this.db.prepare(`UPDATE card_inbox SET status = 'acted', receipt_id = ?,
       updated_at = max(updated_at, ?) WHERE ${owned} AND applying_at IS NOT NULL
-      RETURNING card_seq`).get(receipt(receiptId), nowMs, ...fence(token));
+        AND ${legacyAttempt}
+      RETURNING card_seq`).get(receipt(receiptId), nowMs, ...key, key[2]);
   }
 
   withdraw(cardSeq: number, cardId: CardId, nowMs: TimestampMs) {
@@ -204,11 +273,13 @@ export class SqliteCardInboxStore implements CardInboxStore {
   }
 
   abandonUnstarted(token: CardClaimToken, nowMs: TimestampMs) {
+    const key = fence(token);
     integer(nowMs, 0);
     return !!this.db.prepare(`UPDATE card_inbox SET status = 'withdrawn', withdraw_reason = 'abandoned',
       lease_until = NULL, updated_at = max(updated_at, ?)
       WHERE ${owned} AND applying_at IS NULL AND lease_until > ?
-      RETURNING card_seq`).get(nowMs, ...fence(token), nowMs);
+        AND ${legacyAttempt}
+      RETURNING card_seq`).get(nowMs, ...key, nowMs, key[2]);
   }
 
   reroute(cardSeq: number, from: CardId, to: CardId, nowMs: TimestampMs) {
@@ -234,5 +305,33 @@ export class SqliteCardInboxStore implements CardInboxStore {
       if (!next) throw new Error("Missing reroute successor");
       return decodeCardInboxRow(next);
     });
+  }
+}
+
+type Clock = TimestampMs | (() => TimestampMs);
+
+export class SqliteWorkerCheckpointStore {
+  private readonly inbox: SqliteCardInboxStore;
+
+  constructor(db: DatabaseSync, private readonly now: Clock = Date.now) {
+    this.inbox = new SqliteCardInboxStore(db);
+  }
+
+  claimWithGuidance(binding: WorkerRunBinding, engine: WorkerEngine, leaseMs: number) {
+    return this.inbox.claimNextFenced(binding, engine, this.now, leaseMs);
+  }
+
+  beginApply(binding: WorkerRunBinding, engine: WorkerEngine, token: CardClaimToken) {
+    return this.inbox.beginApplyFenced(binding, engine, token, this.now);
+  }
+
+  forEngine(engine: WorkerEngine): WorkerCheckpointPort {
+    return {
+      claim: (binding, leaseMs) => {
+        const result = this.claimWithGuidance(binding, engine, leaseMs);
+        return result.kind === "claimed" ? result.token : undefined;
+      },
+      beginApply: (binding, token) => this.beginApply(binding, engine, token),
+    };
   }
 }

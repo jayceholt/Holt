@@ -1,4 +1,4 @@
-import type { RiskLevel, WorkerEngine } from "@holt/contracts";
+import type { RiskLevel, WorkerEngine, ReceiptReadyEvent } from "@holt/contracts";
 
 export type MvpTaskStatus =
   | "queued"
@@ -57,6 +57,7 @@ export interface ApprovalItem {
 }
 
 export interface WorkspaceSnapshot {
+  receipts?: ReceiptReadyEvent[];
   messages: ChatMessage[];
   tasks: TaskCard[];
   approvals: ApprovalItem[];
@@ -69,6 +70,7 @@ export type ChatResponse = {
 } & ({ action: "quick_reply"; taskId?: never } | { action: "spawn_task"; taskId: string });
 
 export type MvpEvent =
+  | ReceiptReadyEvent
   | { type: "chat.delta"; turnId: string; delta: string; timestamp: number }
   | { type: "chat.settled"; turnId: string; message: ChatMessage; timestamp: number }
   | { type: "task.updated"; task: TaskCard; timestamp: number }
@@ -78,6 +80,7 @@ export type MvpEvent =
 export type ConnectionState = "connecting" | "online" | "offline";
 
 export interface MvpClient {
+  ackReceipt(eventId: string): Promise<void>;
   getWorkspace(): Promise<WorkspaceSnapshot>;
   sendChat(input: { messageId: string; text: string }): Promise<ChatResponse>;
   steerTask(taskId: string, input: { text: string; mode: SteerMode }): Promise<void>;
