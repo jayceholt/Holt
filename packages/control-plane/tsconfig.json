@@ -1,0 +1,30 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": [
+    "src/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../contracts"
+    },
+    {
+      "path": "../ingress-adapter"
+    },
+    {
+      "path": "../router"
+    },
+    {
+      "path": "../state-store"
+    },
+    {
+      "path": "../bootstrap"
+    },
+    {
+      "path": "../web-mvp"
+    }
+  ]
+}

@@ -165,6 +165,17 @@ export function unwrapBridgeForScope<T extends object>(port: T, scope: RoutingSc
 
 type MessageCommand = Extract<CardCommand, { op: "withdraw_msg" | "reroute_msg" }>;
 
+export function wakeCardInbox(coordinator: SqliteCoordinatorStore, taskId: string, cardSeq: number | bigint, now: number) {
+  const current = coordinator.getCurrentAttempt(taskId);
+  if (current?.status !== "running" || current.slotPhase !== "held" || !current.nodeId || !current.runEpoch) return;
+  const { attemptId, nodeId, runEpoch } = current;
+  coordinator.attempts.enqueueMailboxOnce({
+    eventId: JSON.stringify(["attempt.wake", attemptId, runEpoch, "card_inbox", Number(cardSeq)]),
+    direction: "outbound", taskId, nodeId, createdAt: now,
+    payload: { kind: "attempt.wake", fence: { taskId, attemptId, nodeId, runEpoch }, reason: "card_inbox" },
+  });
+}
+
 export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycleTx, CardInboxTx {
   private readonly coordinator: SqliteCoordinatorStore;
   private readonly db: DatabaseSync;
@@ -557,17 +568,6 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
     return this.appendScoped(target, input, this.defaultKey());
   }
 
-  private wake(taskId: string, cardSeq: number | bigint, now: number) {
-    const current = this.coordinator.getCurrentAttempt(taskId);
-    if (current?.status !== "running" || current.slotPhase !== "held" || !current.nodeId || !current.runEpoch) return;
-    const { attemptId, nodeId, runEpoch } = current;
-    this.coordinator.attempts.enqueueMailboxOnce({
-      eventId: JSON.stringify(["attempt.wake", attemptId, runEpoch, "card_inbox", Number(cardSeq)]),
-      direction: "outbound", taskId, nodeId, createdAt: now,
-      payload: { kind: "attempt.wake", fence: { taskId, attemptId, nodeId, runEpoch }, reason: "card_inbox" },
-    });
-  }
-
   private appendScoped(rawTarget: CardRef, input: CardInput, scopeKey?: string) {
     return this.atomic(() => this.appendInTx(rawTarget, input, scopeKey));
   }
@@ -586,7 +586,7 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
           WHERE c.card_id=? AND c.revision=? AND ${active}`)
         .run(input.originSeq, guidance, now, now, target.cardId, target.revision);
     if (!result.changes) throw new RangeError("Unavailable delivery target");
-    this.wake(target.cardId, result.lastInsertRowid, now);
+    wakeCardInbox(this.coordinator, target.cardId, result.lastInsertRowid, now);
     return { cardId: target.cardId, originSeq: input.originSeq, messageRevision: 1 };
   }
 
@@ -638,7 +638,7 @@ export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycle
     if (!updated.changes) throw new RangeError("Message no longer queued");
     const moved = this.db.prepare(`INSERT INTO card_inbox(ingress_seq,card_id,parent_seq,mode,guidance,status,created_at,updated_at)
       SELECT ingress_seq,?,card_seq,mode,guidance,'queued',updated_at,updated_at FROM card_inbox WHERE card_seq=?`).run(id, seq);
-    this.wake(id, moved.lastInsertRowid, now);
+    wakeCardInbox(this.coordinator, id, moved.lastInsertRowid, now);
   }
 
   rerouteQueued(command: Extract<MessageCommand, { op: "reroute_msg" }>): RerouteTxResult {

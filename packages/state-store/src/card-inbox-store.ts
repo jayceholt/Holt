@@ -1,3 +1,5 @@
+import { wakeCardInbox } from "./card-routing-tx-bridge.js";
+import { SqliteCoordinatorStore } from "./coordinator-store.js";
 import { SqliteWorkerRunStore } from "./worker-run-store.js";
 import { validateWorkerRunBinding, type WorkerRunBinding, type WorkerEngine, type WorkerCheckpointPort } from "@holt/contracts";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
@@ -6,7 +8,7 @@ import {
   type CardId, type CardInboxRecord, type CardInboxStore, type TimestampMs,
 } from "@holt/contracts";
 import { sqliteText } from "./sqlite.js";
-import { inImmediateTx, registerDbOwner } from "./transaction.js";
+import { inImmediateTx, registerDbOwner, requireTransaction } from "./transaction.js";
 
 type Row = Record<string, SQLOutputValue>;
 
@@ -124,9 +126,13 @@ export class SqliteCardInboxStore implements CardInboxStore {
   }
 
   get(cardSeq: number) {
+    return this.getVersioned(cardSeq)?.record;
+  }
+
+  getVersioned(cardSeq: number) {
     integer(cardSeq);
     const row = this.db.prepare("SELECT * FROM card_inbox WHERE card_seq = ?").get(cardSeq);
-    return row && decodeCardInboxRow(row);
+    return row && { record: decodeCardInboxRow(row), revision: Number(row.message_revision) };
   }
 
   listByCard(cardId: CardId, limit = Number.MAX_SAFE_INTEGER) {
@@ -263,13 +269,13 @@ export class SqliteCardInboxStore implements CardInboxStore {
       RETURNING card_seq`).get(receipt(receiptId), nowMs, ...key, key[2]);
   }
 
-  withdraw(cardSeq: number, cardId: CardId, nowMs: TimestampMs) {
+  withdraw(cardSeq: number, cardId: CardId, nowMs: TimestampMs, expectedRevision?: number) {
     integer(cardSeq);
     segment(cardId);
     integer(nowMs, 0);
     return !!this.db.prepare(`UPDATE card_inbox SET status = 'withdrawn', withdraw_reason = 'user',
       updated_at = max(updated_at, ?) WHERE card_seq = ? AND card_id = ? AND status = 'queued'
-      RETURNING card_seq`).get(nowMs, cardSeq, cardId);
+      AND message_revision = coalesce(?, message_revision) RETURNING card_seq`).get(nowMs, cardSeq, cardId, expectedRevision ?? null);
   }
 
   abandonUnstarted(token: CardClaimToken, nowMs: TimestampMs) {
@@ -283,28 +289,34 @@ export class SqliteCardInboxStore implements CardInboxStore {
   }
 
   reroute(cardSeq: number, from: CardId, to: CardId, nowMs: TimestampMs) {
+    return inImmediateTx(this.db, () => this.rerouteInTx(cardSeq, from, to, nowMs));
+  }
+
+  rerouteInTx(cardSeq: number, from: CardId, to: CardId, nowMs: TimestampMs, expectedRevision?: number) {
+    requireTransaction(this.db);
     integer(cardSeq);
     segment(from);
     segment(to);
     integer(nowMs, 0);
-    return inImmediateTx(this.db, () => {
-      const old = this.db.prepare(`UPDATE card_inbox SET status = 'rerouted',
-        rerouted_to_card_id = ?, updated_at = max(updated_at, ?)
-        WHERE card_seq = ? AND card_id = ? AND card_id <> ? AND status = 'queued'
-          AND EXISTS (SELECT 1 FROM task_cards c JOIN task_ledger dest ON dest.task_id = c.card_id
-            JOIN task_ledger src ON src.task_id = card_inbox.card_id
-            WHERE c.card_id = ? AND dest.status IN ('queued','running','waiting_approval')
-              AND dest.session_id = src.session_id)
-        RETURNING card_seq`).get(to, nowMs, cardSeq, from, to, to);
-      if (!old) return undefined;
-      const next = this.db.prepare(`INSERT INTO card_inbox
-        (ingress_seq, card_id, parent_seq, mode, guidance, created_at, updated_at)
-        SELECT ingress_seq, rerouted_to_card_id, card_seq, mode, guidance, ?, ?
-        FROM card_inbox WHERE card_seq = ? AND status = 'rerouted' AND rerouted_to_card_id = ?
-        RETURNING *`).get(nowMs, nowMs, cardSeq, to);
-      if (!next) throw new Error("Missing reroute successor");
-      return decodeCardInboxRow(next);
-    });
+    const old = this.db.prepare(`UPDATE card_inbox SET status = 'rerouted',
+      rerouted_to_card_id = ?, updated_at = max(updated_at, ?)
+      WHERE card_seq = ? AND card_id = ? AND card_id <> ? AND status = 'queued'
+        AND message_revision = coalesce(?, message_revision)
+        AND EXISTS (SELECT 1 FROM task_cards c JOIN task_ledger dest ON dest.task_id = c.card_id
+          JOIN task_ledger src ON src.task_id = card_inbox.card_id
+          WHERE c.card_id = ? AND dest.status IN ('queued','running','waiting_approval')
+            AND dest.session_id = src.session_id)
+      RETURNING card_seq`).get(to, nowMs, cardSeq, from, to, expectedRevision ?? null, to);
+    if (!old) return undefined;
+    const next = this.db.prepare(`INSERT INTO card_inbox
+      (ingress_seq, card_id, parent_seq, mode, guidance, created_at, updated_at)
+      SELECT ingress_seq, rerouted_to_card_id, card_seq, mode, guidance, ?, ?
+      FROM card_inbox WHERE card_seq = ? AND status = 'rerouted' AND rerouted_to_card_id = ?
+      RETURNING *`).get(nowMs, nowMs, cardSeq, to);
+    if (!next) throw new Error("Missing reroute successor");
+    const row = decodeCardInboxRow(next);
+    wakeCardInbox(new SqliteCoordinatorStore(this.db), to, row.cardSeq, nowMs);
+    return row;
   }
 }
 
