@@ -1,5 +1,5 @@
 import type {
-  AttachmentRef, ChannelKind, InboundEnvelope, RouteAnchor, ScheduledWake,
+  AttachmentRef, CardCommand, CardId, ChannelKind, InboundEnvelope, RouteAnchor, ScheduledWake,
   SessionId, TaskId, TimestampMs, WorkerEngine,
 } from "@holt/contracts";
 
@@ -14,6 +14,7 @@ export interface RawIngressPacket<TSource extends IngressSource = IngressSource,
 }
 
 export interface WebPromptPayload extends Pick<RouteAnchor, "clientSessionId" | "explicitEngine"> {
+  cardId?: CardId;
   messageId: string;
   text: string;
   senderId?: string;
@@ -83,7 +84,7 @@ export interface UnifiedCommandMessage extends MessageMetadata {
   readonly senderId: string;
   readonly conversationKey: string;
   readonly sessionId?: SessionId;
-  readonly command: TaskControlAction;
+  readonly command: TaskControlAction | CardCommand;
 }
 
 export interface UnifiedWakeMessage extends MessageMetadata {
@@ -123,4 +124,14 @@ export interface IngressForwardResult<TResult = void> {
 
 export interface MessageIngressPort<TResult = void> {
   ingest(packet: unknown): Promise<IngressForwardResult<TResult>>;
+}
+
+export interface CardCommandPacketPayload {
+  channel: ChannelKind;
+  senderId: string;
+  conversationKey: string;
+  sessionId?: SessionId;
+  command: CardCommand;
+  receivedAt?: TimestampMs;
+  commandId?: string;
 }

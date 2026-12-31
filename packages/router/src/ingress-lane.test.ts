@@ -118,3 +118,56 @@ test("snapshot budgets count nodes, depth and exact escaped JSON characters", ()
   check([mixed, full]);
   assert.throws(() => check([mixed, full + "x"]), invalid);
 });
+
+test("explicit cards use fast lanes and invalid anchors never fall back to sessions", () => {
+  assert.deepEqual(route(prompt("cli", "k", { cardId: "c" })), {
+    sourceEventId: "prompt:cli:k", laneKey: "card:c", priority: "fast",
+  });
+  assert.deepEqual(route(prompt("cli")), {
+    sourceEventId: "prompt:cli:k", laneKey: "session:cli:k", priority: "normal",
+  });
+  for (const anchor of [
+    { cardId: "../c" }, { cardId: null }, { cardId: "c", explicitTaskId: "c" },
+    { cardId: "c", explicitBroadcast: { taskIds: ["a", "b"] } },
+  ]) assert.throws(() => route(prompt("cli", "k", anchor)), invalid);
+});
+
+test("all card commands use the source or selected card, never the target", () => {
+  const baseCard = { cardId: "c", expectedRevision: 0 };
+  const message = { ...baseCard, originSeq: 1, expectedMessageRevision: 1 };
+  const target = { cardId: "other", revision: 0 };
+  const commands = [
+    { op: "stop", ...baseCard, expectedAttemptId: "a" },
+    { op: "withdraw_msg", ...message },
+    { op: "reroute_msg", ...message, target },
+    { op: "new_attempt", ...baseCard, reason: "retry", engine: "agy" },
+    { op: "reassign", ...baseCard, nodeId: "n", engine: "codex" },
+    { op: "archive", ...baseCard },
+    { op: "status", cardId: "c" },
+    { op: "pick_candidate", cardId: "c", promptSeq: 1 },
+    { op: "merge_cards", ...baseCard, target, reopenTarget: false },
+  ];
+  for (const raw of commands) {
+    assert.deepEqual(route(command(raw)), {
+      sourceEventId: "command:web:id", laneKey: "card:c", priority: "fast",
+    });
+    assert.throws(() => route(command({ ...raw, extra: true })), invalid);
+  }
+  assert.throws(() => route(command({ op: "stop", cardId: "c" })), invalid);
+});
+
+test("snapshot and routing do not invoke card or command traps", () => {
+  let calls = 0;
+  const trap = (): never => { calls++; throw new Error(); };
+  const proxy = new Proxy({}, { getPrototypeOf: trap });
+  const accessor = { get cardId() { return trap(); } };
+  for (const raw of [
+    prompt("cli", "k", accessor), prompt("cli", "k", { cardId: proxy }),
+    command(accessor), command(proxy), { ...command({}), get command() { return trap(); } },
+    command({ op: "status", cardId: proxy }),
+  ]) {
+    assert.throws(() => route(raw), invalid);
+    assert.throws(() => snapshotIngressMessage(raw), invalid);
+  }
+  assert.equal(calls, 0);
+});

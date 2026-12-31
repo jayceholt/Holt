@@ -139,6 +139,7 @@ function lookupActiveAnchor(
  * Pure deterministic fast-path router. Evaluates explicit commands, explicit task
  * targets, and ordered channel anchors without mutating the route store.
  * Returns `null` when slow-path LLM routing is required.
+ * @deprecated V2 card routing uses CardRouteResolver (DefaultCardRouteResolver).
  */
 export function resolveFastPathRoute(
   envelope: InboundEnvelope,

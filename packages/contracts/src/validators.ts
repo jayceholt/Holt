@@ -518,23 +518,44 @@ export function validateInboundEnvelope(input: unknown): ValidationResult<Inboun
     }
   }
 
-  if (!isPlainObject(input.anchor)) {
-    errors.push("anchor must be a plain object");
+  const anchor = input.anchor;
+  if (types.isProxy(anchor) || !isPlainObject(anchor)) {
+    appendSafeError(errors, "anchor must be a plain object");
   } else {
-    const anchor = input.anchor;
+    const readAnchor = (key: string): unknown => {
+      const desc = Object.getOwnPropertyDescriptor(anchor, key);
+      if (!desc) return undefined;
+      if (!Object.hasOwn(desc, "value")) {
+        appendSafeError(errors, "anchor." + key + " must be a data property");
+        return undefined;
+      }
+      return desc.value;
+    };
+    const cardId = readAnchor("cardId");
+    const explicitTaskId = readAnchor("explicitTaskId");
+    const explicitBroadcast = readAnchor("explicitBroadcast");
+    const explicitCommand = readAnchor("explicitCommand");
+    if (cardId !== undefined) {
+      if (typeof cardId !== "string" || !isValidSegmentId(cardId)) {
+        appendSafeError(errors, "anchor.cardId must be a valid safe identifier segment (alphanumeric, '.', '_', '-')");
+      }
+      if (explicitTaskId !== undefined || explicitBroadcast !== undefined) {
+        appendSafeError(errors, "anchor.cardId cannot be combined with explicitTaskId or explicitBroadcast");
+      }
+    }
     optionalNonEmptyString(anchor, "clientSessionId", errors, "anchor");
     optionalNonEmptyString(anchor, "feishuThreadId", errors, "anchor");
     optionalNonEmptyString(anchor, "replyToMessageId", errors, "anchor");
-    if (anchor.explicitBroadcast !== undefined && (!isExplicitBroadcastAnchor(anchor.explicitBroadcast) ||
-        anchor.explicitTaskId !== undefined || anchor.explicitCommand === "new" || anchor.explicitCommand === "steer")) {
-      errors.push("Invalid or conflicting anchor.explicitBroadcast");
+    if (explicitBroadcast !== undefined && (!isExplicitBroadcastAnchor(explicitBroadcast) ||
+        explicitTaskId !== undefined || explicitCommand === "new" || explicitCommand === "steer")) {
+      appendSafeError(errors, "Invalid or conflicting anchor.explicitBroadcast");
     }
-    if (anchor.explicitTaskId !== undefined) {
-      requireSegmentId(anchor, "explicitTaskId", errors, "anchor");
+    if (explicitTaskId !== undefined) {
+      requireSegmentId({ explicitTaskId }, "explicitTaskId", errors, "anchor");
     }
-    if (anchor.explicitCommand !== undefined) {
+    if (explicitCommand !== undefined) {
       requireEnum(
-        anchor,
+        { explicitCommand },
         "explicitCommand",
         EXPLICIT_COMMANDS,
         "RouteAnchor.explicitCommand",

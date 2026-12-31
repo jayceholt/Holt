@@ -24,3 +24,23 @@ export function inImmediateTx<T>(db: DatabaseSync, fn: () => T extends PromiseLi
     throw error;
   }
 }
+
+const dbOwners = new WeakMap<object, DatabaseSync>();
+const externalPorts = new WeakSet<object>();
+
+export function registerDbOwner(instance: object, db: DatabaseSync): void {
+  dbOwners.set(instance, db);
+}
+
+export function getDbOwner(instance: object): DatabaseSync | undefined {
+  return dbOwners.get(instance);
+}
+
+export function markExternalPort<T extends object>(instance: T): T {
+  externalPorts.add(instance);
+  return instance;
+}
+
+export function isExternalPort(instance: object): boolean {
+  return externalPorts.has(instance);
+}

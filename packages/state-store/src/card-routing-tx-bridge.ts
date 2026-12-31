@@ -1,0 +1,507 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import {
+  isValidSegmentId, makeScopeKey, type CardCatalogPort, type CardCommand, type CardDraft, type CardId,
+  type CardInboxTx, type CardInput, type CardKind, type CardLifecycleTx, type CardRef,
+  type CardRouteProjection, type LifecycleApplyResult, type LifecycleCommand, type NodeId,
+  type RerouteTxResult, type RoutingScope, type TimestampMs, type WithdrawTxResult, type WorkerEngine,
+} from "@holt/contracts";
+import { inImmediateTx, registerDbOwner } from "./transaction.js";
+
+export interface SqliteCardRoutingTxBridgeOptions {
+  db: DatabaseSync;
+  defaultNodeId?: NodeId;
+  defaultEngine?: WorkerEngine;
+  defaultModel?: string;
+  workspaceId?: string;
+  now?: () => TimestampMs;
+  defaultScope?: RoutingScope;
+  resolveScopeForSeq?: (operationSeq: number) => RoutingScope | undefined;
+}
+
+interface SeedCard extends CardDraft {
+  cardId: CardId;
+  cardNo: string;
+  kind?: CardKind;
+  triggerId?: string;
+  paths?: readonly string[];
+  workspaceId?: string;
+  nodeId?: NodeId;
+  engine?: WorkerEngine;
+  model?: string;
+  nowMs?: TimestampMs;
+}
+
+interface StoredMeta {
+  readonly cardNo: string;
+  readonly title: string;
+  readonly brief: string;
+  readonly mergedInto?: string;
+  readonly closedAt?: number;
+  readonly legacySummary?: string;
+}
+
+type Row = Record<string, SQLOutputValue>;
+const META_TAG = "holt.m2.card.v1";
+const MAX_SUMMARY_LEN = 512;
+const SCOPED_BRIDGE_ORIGIN = new WeakMap<object, SqliteCardRoutingTxBridge>();
+const selectCard = `SELECT c.*, l.session_id,l.workspace_ref,l.status,l.updated_at,l.node_id,l.engine,
+  l.summary AS ledger_summary,l.artifact_refs_json AS ledger_refs,a.artifact_refs_json AS attempt_refs,
+  a.attempt_id,a.model,a.engine AS attempt_engine,a.node_id AS attempt_node
+  FROM task_cards c JOIN task_ledger l ON l.task_id=c.card_id
+  LEFT JOIN task_attempts a ON a.card_id=c.card_id AND a.phase IN ('preparing','ready')`;
+const active = "l.status IN ('queued','running','waiting_approval')";
+const archived = "l.status IN ('done','failed','cancelled')";
+
+function encodeMeta(meta: StoredMeta): { summary: string; overflowLegacy?: string } {
+  const base: Record<string, unknown> = {
+    $holtMeta: META_TAG,
+    cardNo: meta.cardNo,
+    title: meta.title,
+    brief: meta.brief,
+  };
+  if (meta.mergedInto !== undefined) base.mergedInto = meta.mergedInto;
+  if (meta.closedAt !== undefined) base.closedAt = meta.closedAt;
+  if (meta.legacySummary !== undefined) {
+    const withLegacy = JSON.stringify({ ...base, legacySummary: meta.legacySummary });
+    if (withLegacy.length <= MAX_SUMMARY_LEN) return { summary: withLegacy };
+    const encoded = JSON.stringify(base);
+    if (encoded.length > MAX_SUMMARY_LEN) throw new RangeError("Card routing metadata exceeds 512-char schema limit");
+    return { summary: encoded, overflowLegacy: meta.legacySummary };
+  }
+  const encoded = JSON.stringify(base);
+  if (encoded.length > MAX_SUMMARY_LEN) throw new RangeError("Card routing metadata exceeds 512-char schema limit");
+  return { summary: encoded };
+}
+
+function metadata(row: Row): StoredMeta {
+  const raw = String(row.scope_summary);
+  if (raw.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) &&
+          parsed.$holtMeta === META_TAG &&
+          typeof parsed.title === "string" && parsed.title.trim() &&
+          typeof parsed.brief === "string" && parsed.brief.trim() &&
+          typeof parsed.cardNo === "string" && parsed.cardNo.trim()) {
+        const legacySummary = typeof parsed.legacySummary === "string"
+          ? parsed.legacySummary
+          : (typeof row.ledger_summary === "string" ? row.ledger_summary : undefined);
+        return {
+          title: parsed.title,
+          brief: parsed.brief,
+          cardNo: parsed.cardNo,
+          ...(typeof parsed.mergedInto === "string" && isValidSegmentId(parsed.mergedInto)
+            ? { mergedInto: parsed.mergedInto } : {}),
+          ...(typeof parsed.closedAt === "number" && Number.isSafeInteger(parsed.closedAt) && parsed.closedAt >= 0
+            ? { closedAt: parsed.closedAt } : {}),
+          ...(legacySummary === undefined ? {} : { legacySummary }),
+        };
+      }
+    } catch { /* Legacy M1 summaries may contain arbitrary plain text or non-tagged JSON. */ }
+  }
+  const text = Array.from(raw.replace(/[\p{Cc}\p{Surrogate}]/gu, " ").trim());
+  const title = text.slice(0, 16).join("").trim() || "Legacy card";
+  const brief = text.slice(0, 32).join("").trim() || title;
+  return { cardNo: "T-" + row.card_id, title, brief, legacySummary: raw };
+}
+
+function projection(row: Row): CardRouteProjection {
+  const refs: CardRouteProjection["artifactRefs"] = JSON.parse(String(row.attempt_refs ?? "[]"));
+  const artifactRefs: CardRouteProjection["artifactRefs"] = refs.length ? refs : JSON.parse(String(row.ledger_refs));
+  const state = row.status === "queued" ? "open" : row.status === "running" ? "working" :
+    row.status === "waiting_approval" ? "waiting" : "archived";
+  const meta = metadata(row);
+  return {
+    cardId: String(row.card_id), revision: Number(row.revision),
+    cardNo: meta.cardNo, title: meta.title, brief: meta.brief,
+    ...(meta.mergedInto === undefined ? {} : { mergedInto: meta.mergedInto }),
+    ...(meta.closedAt === undefined ? {} : { closedAt: meta.closedAt }),
+    state,
+    kind: row.task_kind === "inspection" ? "inspection" : "interactive",
+    workspaceId: String(row.workspace_ref), updatedAt: Number(row.updated_at),
+    filePaths: JSON.parse(String(row.paths_json)), artifactRefs,
+    artifactNames: artifactRefs.map(ref => ref.slice(ref.lastIndexOf("/") + 1)),
+  };
+}
+
+function readCardRef(ref: CardRef): { cardId: CardId; revision: number } {
+  const cardId = ref.cardId;
+  const revision = ref.revision;
+  if (typeof cardId !== "string" || !isValidSegmentId(cardId) ||
+      typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1) {
+    throw new RangeError("Invalid CardRef");
+  }
+  return { cardId, revision };
+}
+
+export function unwrapBridgeForScope<T extends object>(port: T, scope: RoutingScope): T {
+  const origin = port instanceof SqliteCardRoutingTxBridge ? port : SCOPED_BRIDGE_ORIGIN.get(port);
+  return origin ? (origin.forTxScope(scope) as unknown as T) : port;
+}
+
+type MessageCommand = Extract<CardCommand, { op: "withdraw_msg" | "reroute_msg" }>;
+
+export class SqliteCardRoutingTxBridge implements CardCatalogPort, CardLifecycleTx, CardInboxTx {
+  private readonly db: DatabaseSync;
+  private readonly now: () => number;
+
+  constructor(private readonly options: SqliteCardRoutingTxBridgeOptions) {
+    this.db = options.db;
+    this.now = options.now ?? Date.now;
+    registerDbOwner(this, this.db);
+  }
+
+  private atomic<T>(fn: () => T extends PromiseLike<unknown> ? never : T): T {
+    return this.db.isTransaction ? fn() : inImmediateTx<T>(this.db, fn);
+  }
+
+  private defaultKey(): string | undefined {
+    return this.options.defaultScope ? makeScopeKey(this.options.defaultScope) : undefined;
+  }
+
+  forTxScope(scope: RoutingScope): CardLifecycleTx & CardInboxTx {
+    const scopeKey = makeScopeKey(scope);
+    const bridge = this;
+    const scoped: CardLifecycleTx & CardInboxTx = {
+      create: (cardId, draft, kind, operationSeq) =>
+        bridge.createScoped(cardId, draft, kind, operationSeq, scopeKey),
+      reopen: (target, operationSeq) =>
+        bridge.reopenScoped(target, operationSeq, scopeKey),
+      apply: (command, operationSeq) =>
+        bridge.applyScoped(command, operationSeq, scopeKey),
+      append: (target, input) =>
+        bridge.appendScoped(target, input, scopeKey),
+      withdrawQueued: command =>
+        bridge.withdrawQueuedScoped(command, scopeKey),
+      rerouteQueued: command =>
+        bridge.rerouteQueuedScoped(command, scopeKey),
+      moveQueuedForMerge: (source, target) =>
+        bridge.moveQueuedForMergeScoped(source, target, scopeKey),
+    };
+    SCOPED_BRIDGE_ORIGIN.set(scoped, this);
+    registerDbOwner(scoped, this.db);
+    return scoped;
+  }
+
+  getVisible(scope: RoutingScope, id: CardId) {
+    const row = this.db.prepare(selectCard + " WHERE l.session_id=? AND c.card_id=?").get(makeScopeKey(scope), id);
+    return row && projection(row);
+  }
+
+  listActive(scope: RoutingScope) {
+    return this.db.prepare(selectCard + " WHERE l.session_id=? AND " + active + " ORDER BY c.card_id")
+      .all(makeScopeKey(scope)).map(projection);
+  }
+
+  listActiveByTrigger(scope: RoutingScope, triggerId: string): readonly CardRouteProjection[] {
+    return this.db.prepare(selectCard + ` WHERE l.session_id=? AND c.task_kind='inspection'
+      AND c.static_inputs_ref=? AND ${active} ORDER BY c.card_id`)
+      .all(makeScopeKey(scope), "wake:" + triggerId).map(projection);
+  }
+
+  listRecentHistory(scope: RoutingScope, sinceMs: number) {
+    return this.db.prepare(selectCard + ` WHERE l.session_id=? AND ${archived}
+      AND l.updated_at>=? ORDER BY l.updated_at DESC,c.card_id`).all(makeScopeKey(scope), sinceMs).map(projection);
+  }
+
+  createCardWithPaths(scope: RoutingScope, input: SeedCard): CardRouteProjection {
+    return this.atomic(() => {
+      this.insert(makeScopeKey(scope), input);
+      return this.getVisible(scope, input.cardId)!;
+    });
+  }
+
+  create(cardId: CardId, draft: CardDraft, kind: CardKind, operationSeq: number) {
+    const scope = this.options.resolveScopeForSeq?.(operationSeq) ?? this.options.defaultScope;
+    const key = scope ? makeScopeKey(scope) : "default";
+    return this.createScoped(cardId, draft, kind, operationSeq, key);
+  }
+
+  private createScoped(cardId: CardId, draft: CardDraft, kind: CardKind, operationSeq: number, scopeKey: string) {
+    const resolved = this.options.resolveScopeForSeq?.(operationSeq);
+    if (resolved && makeScopeKey(resolved) !== scopeKey) throw new RangeError("Card creation scope mismatch");
+    const cardNo = "T-" + cardId;
+    let triggerId: string | undefined;
+    if (kind === "inspection") {
+      const wakeRow = this.db.prepare(
+        "SELECT json_extract(payload_json, '$.wake.triggerId') AS trigger_id FROM ingress_inbox WHERE inbox_seq=? AND category='scheduled_wake'",
+      ).get(operationSeq);
+      if (typeof wakeRow?.trigger_id === "string" && wakeRow.trigger_id.trim()) {
+        triggerId = wakeRow.trigger_id;
+      }
+    }
+    return this.atomic(() => {
+      this.insert(scopeKey, { ...draft, cardId, cardNo, kind, triggerId });
+      return { cardId, cardNo, revision: 1 };
+    });
+  }
+
+  private insert(key: string, input: SeedCard) {
+    const { cardId, cardNo, title, brief, paths = [], kind = "interactive", triggerId, nowMs = this.now(),
+      nodeId = this.options.defaultNodeId ?? "local", engine = this.options.defaultEngine ?? "pi",
+      model = this.options.defaultModel ?? "default", workspaceId = this.options.workspaceId ?? "default" } = input;
+    const staticInputsRef = kind === "inspection" && triggerId ? "wake:" + triggerId : "inputs-" + cardId;
+    const { summary } = encodeMeta({ cardNo, title, brief });
+    this.db.prepare(`INSERT INTO task_ledger(task_id,session_id,node_id,engine,status,goal,constraints_json,
+      workspace_ref,memory_hints_json,created_at,updated_at) VALUES(?,?,?,?,'queued',?,'[]',?,'[]',?,?)`)
+      .run(cardId, key, nodeId, engine, brief, workspaceId, nowMs, nowMs);
+    this.db.prepare(`INSERT INTO task_cards(card_id,task_kind,expected_horizon,scope_summary,paths_json,
+      acceptance_json,preferred_engine,preferred_model,static_prefix_hash,prompt_version,toolset_version,static_inputs_ref)
+      VALUES(?,?,'short',?,?,'["complete"]',?,?,?,'v1','v1',?)`)
+      .run(cardId, kind, summary, JSON.stringify(paths), engine, model, "0".repeat(64), staticInputsRef);
+    this.attempt(cardId, 1, nodeId, engine, model, nowMs);
+  }
+
+  private attempt(id: string, rev: number, node: string, engine: string, model: string, now: number) {
+    this.db.prepare(`INSERT INTO task_attempts(attempt_id,card_id,card_revision,node_id,engine,model,
+      worktree_ref,phase,prefix_json,created_at,updated_at)
+      SELECT ?,card_id,revision,?,?,?,?, 'preparing',json_object('staticPrefixHash',static_prefix_hash,
+        'promptVersion',prompt_version,'toolsetVersion',toolset_version,'staticInputsRef',static_inputs_ref),?,?
+      FROM task_cards WHERE card_id=?`)
+      .run(randomUUID(), node, engine, model, "wt-" + id + "-" + rev, now, now, id);
+  }
+
+  private find(ref: { cardId: CardId; revision: number }, scopeKey?: string) {
+    if (scopeKey !== undefined) {
+      return this.db.prepare(selectCard + " WHERE l.session_id=? AND c.card_id=? AND c.revision=?")
+        .get(scopeKey, ref.cardId, ref.revision);
+    }
+    return this.db.prepare(selectCard + " WHERE c.card_id=? AND c.revision=?").get(ref.cardId, ref.revision);
+  }
+
+  private bump(ref: { cardId: CardId; revision: number }, scopeKey?: string) {
+    const result = scopeKey !== undefined
+      ? this.db.prepare(`UPDATE task_cards SET revision=revision+1
+          WHERE card_id=? AND revision=? AND EXISTS (SELECT 1 FROM task_ledger WHERE task_id=card_id AND session_id=?)`)
+        .run(ref.cardId, ref.revision, scopeKey)
+      : this.db.prepare("UPDATE task_cards SET revision=revision+1 WHERE card_id=? AND revision=?")
+        .run(ref.cardId, ref.revision);
+    if (!result.changes) throw new RangeError("Stale card revision");
+    return ref.revision + 1;
+  }
+
+  reopen(target: CardRef, operationSeq: number) {
+    return this.reopenScoped(target, operationSeq, this.defaultKey());
+  }
+
+  private reopenScoped(rawTarget: CardRef, _operationSeq: number, scopeKey?: string) {
+    const target = readCardRef(rawTarget);
+    return this.atomic(() => {
+      const row = this.find(target, scopeKey);
+      if (!row) throw new RangeError("Unavailable card");
+      const proj = projection(row);
+      if (proj.state !== "archived" || proj.mergedInto !== undefined) throw new RangeError("Card is not archived");
+      const meta = metadata(row);
+      const now = this.now();
+      const revision = this.bump(target, scopeKey);
+      const nextSummary = meta.legacySummary !== undefined && meta.legacySummary.length <= MAX_SUMMARY_LEN &&
+          !meta.legacySummary.startsWith("{")
+        ? meta.legacySummary
+        : encodeMeta({ cardNo: meta.cardNo, title: meta.title, brief: meta.brief, legacySummary: meta.legacySummary }).summary;
+      this.db.prepare("UPDATE task_cards SET scope_summary=? WHERE card_id=?").run(nextSummary, target.cardId);
+      this.db.prepare("UPDATE task_ledger SET status='queued',updated_at=max(updated_at,?) WHERE task_id=?")
+        .run(now, target.cardId);
+      this.db.prepare("UPDATE task_attempts SET phase='superseded',updated_at=max(updated_at,?) WHERE card_id=? AND phase<>'superseded'")
+        .run(now, target.cardId);
+      this.attempt(target.cardId, revision, String(row.node_id), String(row.engine),
+        String(row.model ?? row.preferred_model), now);
+      return { cardId: target.cardId, cardNo: meta.cardNo, revision };
+    });
+  }
+
+  apply(command: LifecycleCommand, operationSeq: number): LifecycleApplyResult {
+    return this.applyScoped(command, operationSeq, this.defaultKey());
+  }
+
+  private applyScoped(command: LifecycleCommand, operationSeq: number, scopeKey?: string): LifecycleApplyResult {
+    return this.atomic<LifecycleApplyResult>(() => {
+      const cardId = command.cardId;
+      const expectedRevision = command.expectedRevision;
+      const source = { cardId, revision: expectedRevision };
+      const row = this.find(source, scopeKey);
+      if (!row) return { ok: false, code: "stale_revision", message: "Card revision mismatch" };
+      const now = this.now();
+      if (command.op === "stop") {
+        if (row.attempt_id !== command.expectedAttemptId) {
+          return { ok: false, code: "stale_attempt", message: "Attempt mismatch" };
+        }
+        const stopped = this.db.prepare(`UPDATE task_attempts SET phase='closed',updated_at=max(updated_at,?)
+          WHERE card_id=? AND attempt_id=? AND phase IN ('preparing','ready')`)
+          .run(now, cardId, command.expectedAttemptId);
+        if (!stopped.changes) return { ok: false, code: "stale_attempt", message: "Attempt mismatch" };
+        const revision = this.bump(source, scopeKey);
+        this.db.prepare("UPDATE task_ledger SET updated_at=max(updated_at,?) WHERE task_id=?").run(now, cardId);
+        return { state: "accepted", revision };
+      }
+      if (command.op === "archive" || command.op === "merge_cards") {
+        if (row.status === "running" || this.db.prepare(
+          "SELECT 1 FROM card_inbox WHERE card_id=? AND status='claimed'").get(cardId)) {
+          return { ok: false, code: "card_busy", message: "Card is busy" };
+        }
+        let mergedInto: string | undefined;
+        let targetRevision: number | undefined;
+        if (command.op === "merge_cards") {
+          const targetRef = readCardRef(command.target);
+          const target = this.find(targetRef, scopeKey);
+          mergedInto = targetRef.cardId;
+          if (!target || target.session_id !== row.session_id || mergedInto === cardId ||
+              projection(target).mergedInto || (projection(target).state === "archived" && !command.reopenTarget)) {
+            return { ok: false, code: "target_unavailable", message: "Unavailable merge target" };
+          }
+          if (command.reopenTarget && projection(target).state === "archived") {
+            targetRevision = this.reopenScoped(targetRef, operationSeq, scopeKey).revision;
+          } else {
+            targetRevision = this.bump(targetRef, scopeKey);
+            this.db.prepare(`UPDATE task_attempts SET card_revision=?,updated_at=max(updated_at,?)
+              WHERE card_id=? AND phase IN ('preparing','ready')`).run(targetRevision, now, mergedInto);
+          }
+        }
+        const revision = this.bump(source, scopeKey);
+        const meta = metadata(row);
+        const encoded = encodeMeta({
+          cardNo: meta.cardNo, title: meta.title, brief: meta.brief,
+          ...(mergedInto === undefined ? {} : { mergedInto }),
+          closedAt: now,
+          ...(meta.legacySummary === undefined ? {} : { legacySummary: meta.legacySummary }),
+        });
+        this.db.prepare("UPDATE task_cards SET scope_summary=? WHERE card_id=?").run(encoded.summary, cardId);
+        if (encoded.overflowLegacy !== undefined) {
+          this.db.prepare("UPDATE task_ledger SET status='cancelled',summary=COALESCE(summary,?),updated_at=max(updated_at,?) WHERE task_id=?")
+            .run(encoded.overflowLegacy, now, cardId);
+        } else {
+          this.db.prepare("UPDATE task_ledger SET status='cancelled',updated_at=max(updated_at,?) WHERE task_id=?")
+            .run(now, cardId);
+        }
+        this.db.prepare(`UPDATE task_attempts SET phase='closed',updated_at=max(updated_at,?)
+          WHERE card_id=? AND phase IN ('preparing','ready')`).run(now, cardId);
+        return { state: "applied", revision: targetRevision ?? revision };
+      }
+      const node = command.op === "reassign" ? command.nodeId : String(row.attempt_node ?? row.node_id);
+      const engine = command.engine ?? String(row.attempt_engine ?? row.engine);
+      if (command.op === "reassign" && row.attempt_node === node && row.attempt_engine === engine) {
+        return { state: "applied", revision: expectedRevision };
+      }
+      const revision = this.bump(source, scopeKey);
+      this.db.prepare(`UPDATE task_attempts SET phase='superseded',updated_at=max(updated_at,?)
+        WHERE card_id=? AND phase<>'superseded'`).run(now, cardId);
+      this.attempt(cardId, revision, node, engine, String(row.model ?? row.preferred_model), now);
+      this.db.prepare("UPDATE task_ledger SET node_id=?,engine=?,updated_at=max(updated_at,?) WHERE task_id=?")
+        .run(node, engine, now, cardId);
+      return { state: "accepted", revision };
+    });
+  }
+
+  append(target: CardRef, input: CardInput) {
+    return this.appendScoped(target, input, this.defaultKey());
+  }
+
+  private appendScoped(rawTarget: CardRef, input: CardInput, scopeKey?: string) {
+    const target = readCardRef(rawTarget);
+    const guidance = input.kind === "prompt" ? input.envelope.text : input.wake.eventSummary;
+    const now = this.now();
+    const result = scopeKey !== undefined
+      ? this.db.prepare(`INSERT INTO card_inbox(ingress_seq,card_id,parent_seq,mode,guidance,status,created_at,updated_at)
+          SELECT ?,c.card_id,NULL,'direct',?,'queued',?,? FROM task_cards c JOIN task_ledger l ON c.card_id=l.task_id
+          WHERE l.session_id=? AND c.card_id=? AND c.revision=? AND ${active}`)
+        .run(input.originSeq, guidance, now, now, scopeKey, target.cardId, target.revision)
+      : this.db.prepare(`INSERT INTO card_inbox(ingress_seq,card_id,parent_seq,mode,guidance,status,created_at,updated_at)
+          SELECT ?,c.card_id,NULL,'direct',?,'queued',?,? FROM task_cards c JOIN task_ledger l ON c.card_id=l.task_id
+          WHERE c.card_id=? AND c.revision=? AND ${active}`)
+        .run(input.originSeq, guidance, now, now, target.cardId, target.revision);
+    if (!result.changes) throw new RangeError("Unavailable delivery target");
+    return { cardId: target.cardId, originSeq: input.originSeq, messageRevision: 1 };
+  }
+
+  private latest(command: MessageCommand, scopeKey?: string) {
+    const row = this.db.prepare(`WITH RECURSIVE chain(card_seq,parent_seq,depth) AS (
+      SELECT card_seq,parent_seq,1 FROM card_inbox WHERE card_seq=(
+        SELECT max(card_seq) FROM card_inbox WHERE ingress_seq=?)
+      UNION ALL SELECT i.card_seq,i.parent_seq,depth+1 FROM card_inbox i JOIN chain c
+        ON i.card_seq=c.parent_seq AND i.card_seq<c.card_seq)
+      SELECT i.*, l.session_id, (SELECT max(depth) FROM chain) AS rev FROM card_inbox i
+      JOIN chain c USING(card_seq) JOIN task_ledger l ON l.task_id=i.card_id WHERE depth=1`).get(command.originSeq);
+    if (!row || (scopeKey !== undefined && row.session_id !== scopeKey)) return "not_found";
+    if (row.card_id !== command.cardId) {
+      // Check if an earlier revision belonged to this card within the same scope (rerouted).
+      const owned = this.db.prepare(`SELECT 1 FROM card_inbox i JOIN task_ledger l ON l.task_id=i.card_id
+        WHERE i.ingress_seq=? AND i.card_id=?` + (scopeKey !== undefined ? " AND l.session_id=?" : ""))
+        .get(...(scopeKey !== undefined ? [command.originSeq, command.cardId, scopeKey] : [command.originSeq, command.cardId]));
+      return owned ? "stale_message_revision" : "not_found";
+    }
+    if (row.rev !== command.expectedMessageRevision) return "stale_message_revision";
+    if (row.status === "withdrawn") return "already_withdrawn";
+    if (row.status !== "queued") return "too_late";
+    return row;
+  }
+
+  withdrawQueued(command: Extract<MessageCommand, { op: "withdraw_msg" }>): WithdrawTxResult {
+    return this.withdrawQueuedScoped(command, this.defaultKey());
+  }
+
+  private withdrawQueuedScoped(command: Extract<MessageCommand, { op: "withdraw_msg" }>, scopeKey?: string): WithdrawTxResult {
+    const sourceRef = { cardId: command.cardId, revision: command.expectedRevision };
+    return this.atomic<WithdrawTxResult>(() => {
+      const source = this.find(sourceRef, scopeKey);
+      if (!source) return { ok: false, code: "not_found" };
+      const row = this.latest(command, scopeKey);
+      if (typeof row === "string") return { ok: false, code: row };
+      const updated = this.db.prepare(`UPDATE card_inbox SET status='withdrawn',withdraw_reason='user',updated_at=max(updated_at,?)
+        WHERE card_seq=? AND card_id=? AND status='queued'`)
+        .run(this.now(), Number(row.card_seq), String(source.card_id));
+      if (!updated.changes) return { ok: false, code: "too_late" };
+      return { ok: true };
+    });
+  }
+
+  private move(seq: number, id: string) {
+    const now = this.now();
+    const updated = this.db.prepare(`UPDATE card_inbox SET status='rerouted',rerouted_to_card_id=?,updated_at=max(updated_at,?)
+      WHERE card_seq=? AND status='queued'`).run(id, now, seq);
+    if (!updated.changes) throw new RangeError("Message no longer queued");
+    this.db.prepare(`INSERT INTO card_inbox(ingress_seq,card_id,parent_seq,mode,guidance,status,created_at,updated_at)
+      SELECT ingress_seq,?,card_seq,mode,guidance,'queued',updated_at,updated_at FROM card_inbox WHERE card_seq=?`).run(id, seq);
+  }
+
+  rerouteQueued(command: Extract<MessageCommand, { op: "reroute_msg" }>): RerouteTxResult {
+    return this.rerouteQueuedScoped(command, this.defaultKey());
+  }
+
+  private rerouteQueuedScoped(command: Extract<MessageCommand, { op: "reroute_msg" }>, scopeKey?: string): RerouteTxResult {
+    const sourceRef = { cardId: command.cardId, revision: command.expectedRevision };
+    const targetRef = readCardRef(command.target);
+    return this.atomic<RerouteTxResult>(() => {
+      const source = this.find(sourceRef, scopeKey);
+      const target = this.find(targetRef, scopeKey);
+      if (!source || !target || target.session_id !== source.session_id || sourceRef.cardId === targetRef.cardId ||
+          projection(target).state === "archived") return { ok: false, code: "target_unavailable" };
+      const row = this.latest(command, scopeKey);
+      if (typeof row === "string") return { ok: false, code: row };
+      this.move(Number(row.card_seq), String(target.card_id));
+      return { ok: true, delivery: { cardId: String(target.card_id), originSeq: command.originSeq,
+        messageRevision: command.expectedMessageRevision + 1 } };
+    });
+  }
+
+  moveQueuedForMerge(source: CardRef, target: CardRef) {
+    return this.moveQueuedForMergeScoped(source, target, this.defaultKey());
+  }
+
+  private moveQueuedForMergeScoped(rawSource: CardRef, rawTarget: CardRef, scopeKey?: string) {
+    const source = readCardRef(rawSource);
+    const target = readCardRef(rawTarget);
+    return this.atomic(() => {
+      const from = this.find(source, scopeKey);
+      const to = this.find(target, scopeKey);
+      if (!from || !to || from.session_id !== to.session_id || from.card_id === to.card_id) {
+        throw new RangeError("Invalid merge");
+      }
+      const fromId = String(from.card_id);
+      const toId = String(to.card_id);
+      const rows = this.db.prepare("SELECT card_seq FROM card_inbox WHERE card_id=? AND status='queued' ORDER BY card_seq")
+        .all(fromId);
+      for (const row of rows) this.move(Number(row.card_seq), toId);
+      return rows.length;
+    });
+  }
+}

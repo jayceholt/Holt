@@ -4,9 +4,11 @@ export { SqliteMailboxStore } from "./mailbox-store.js";
 export { SqliteIngressInboxStore } from "./ingress-inbox-store.js";
 export { HoltStateStore } from "./state-store.js";
 export { SqliteTaskCardStore, type CreateInitialAttemptInput, type SwitchAttemptInput } from "./task-card-store.js";
-export { inImmediateTx } from "./transaction.js";
+export { inImmediateTx, registerDbOwner, getDbOwner, markExternalPort } from "./transaction.js";
 export { SqliteCardInboxStore, decodeCardInboxRow } from "./card-inbox-store.js";
 export {
   SqliteIngressCardHandoff, CardHandoffError, type CardHandoffErrorCode,
   type HandoffFaultStage, type SqliteIngressCardHandoffOptions,
 } from "./ingress-card-handoff.js";
+export * from "./card-routing-store.js";
+export * from "./card-routing-tx-bridge.js";
