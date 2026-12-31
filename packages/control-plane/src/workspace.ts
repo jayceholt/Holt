@@ -35,11 +35,15 @@ export function scopeFor(session: string): RoutingScope | undefined {
   return scope.ok ? scope.value : undefined;
 }
 
-export function visible(options: ControlPlaneOptions, actor: Principal, id: string) {
+export function domainVisible(options: ControlPlaneOptions, actor: Principal, id: string) {
   const task = options.store.tasks.get(id);
   const scope = task && scopeFor(task.sessionId);
   return (!scope || scope.principalId === actor.principalId) &&
     (!options.domain?.canAccessCard || options.domain.canAccessCard(actor, id) === true);
+}
+
+export function visible(options: ControlPlaneOptions, actor: Principal, id: string) {
+  return domainVisible(options, actor, id) && (options.dispatcher?.canAccessCard(actor, id) ?? true);
 }
 
 export function cardView(options: ControlPlaneOptions, id: string): CardView {
@@ -53,8 +57,21 @@ export function cardView(options: ControlPlaneOptions, id: string): CardView {
     state: archived ? "archived" : "open" };
 }
 
+export function attemptView({ store, domain }: ControlPlaneOptions, card: CardView): AttemptView | undefined {
+  const id = card.cardId;
+  const attemptId = card.currentAttemptId;
+  if (!attemptId) return;
+  const task = store.tasks.get(id)!;
+  const attempt = store.coordinator.getCurrentAttempt(id) ?? store.cards.getAttempt(attemptId)!;
+  const summary = "summary" in attempt ? attempt.summary : task.summary;
+  return { attemptId, cardId: id, taskId: id, nodeId: attempt.nodeId ?? task.nodeId,
+    engine: attempt.engine, status: task.status, stopRequested: domain?.stopRequested?.(attemptId) ?? false,
+    superseded: false, revision: card.revision, artifactRefs: attempt.artifactRefs,
+    ...(summary == null ? {} : { summary }) };
+}
+
 export function workspace(options: ControlPlaneOptions, actor: Principal): WorkspaceSnapshot {
-  const { store, domain } = options;
+  const { store } = options;
   const { db } = store;
   db.exec("BEGIN");
   try {
@@ -66,15 +83,8 @@ export function workspace(options: ControlPlaneOptions, actor: Principal): Works
       const card = cardView(options, id);
       if (card.state === "archived") continue;
       cards.push(card);
-      const attemptId = card.currentAttemptId;
-      if (!attemptId) continue;
-      const task = store.tasks.get(id)!;
-      const attempt = store.coordinator.getCurrentAttempt(id) ?? store.cards.getAttempt(attemptId)!;
-      const summary = "summary" in attempt ? attempt.summary : task.summary;
-      attempts.push({ attemptId, cardId: id, taskId: id, nodeId: attempt.nodeId ?? task.nodeId,
-        engine: attempt.engine, status: task.status, stopRequested: domain?.stopRequested?.(attemptId) ?? false,
-        superseded: false, revision: card.revision, artifactRefs: attempt.artifactRefs,
-        ...(summary == null ? {} : { summary }) });
+      const attempt = attemptView(options, card);
+      if (attempt) attempts.push(attempt);
     }
     const open = new Set(cards.map(c => c.cardId));
     const cardInbox = db.prepare("SELECT card_seq FROM card_inbox WHERE status IN ('queued','claimed') ORDER BY card_seq")
@@ -98,11 +108,16 @@ export function workspace(options: ControlPlaneOptions, actor: Principal): Works
       const inboxSeq = Number(row.inbox_seq);
       const ingress = store.ingressInbox.getBySeq(inboxSeq)!;
       const result = store.controlResults.getByInboxSeq(inboxSeq);
+      const outcome = result?.result;
+      if (outcome?.kind === "posted" && !visible(options, actor, outcome.cardId)) continue;
+      if (outcome?.kind === "choose" && outcome.candidates.some(c => !visible(options, actor, c.cardId))) continue;
       turns.push({ inboxSeq, turnId: formatTurnId(inboxSeq), claimNo: result?.claimNo ?? ingress.attempts,
         text: (ingress.payload.envelope as InboundEnvelope).text, status: ingress.status,
         revision: result?.revision ?? 1, result: result?.result ?? null });
     }
-    const { cursor, drafts } = options.snapshot?.(actor) ?? { cursor: "0", drafts: [] };
+    const { cursor, drafts } = options.snapshot?.(actor) ??
+      options.dispatcher?.snapshot(actor, (principal, id) => domainVisible(options, principal, id)) ??
+      { cursor: "0", drafts: [] };
     if (!Array.isArray(drafts) || typeof cursor !== "string") fail("INTERNAL_ERROR");
     const snapshot = { cards, cardInbox, attempts, approvals, reports, turns, cursor, drafts, generatedAt: Date.now() };
     db.exec("COMMIT");

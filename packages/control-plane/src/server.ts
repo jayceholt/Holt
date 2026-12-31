@@ -7,7 +7,8 @@ import { ControlPlaneFault, fail } from "./errors.js";
 import { execute } from "./handlers.js";
 import { readPost, route } from "./http-router.js";
 import type { AuthPort, ControlPlaneOptions, Principal } from "./ports.js";
-import { workspace } from "./workspace.js";
+import { createSseWriter } from "./sse-writer.js";
+import { workspace, domainVisible } from "./workspace.js";
 
 function digest(value: string) { return createHash("sha256").update(value).digest(); }
 export function localBearer(secret: string, principal: Principal): AuthPort {
@@ -32,6 +33,11 @@ function json(res: ServerResponse, status: number, body: unknown) {
 }
 
 export function createControlPlaneServer(options: ControlPlaneOptions) {
+  const { dispatcher } = options;
+  if (dispatcher) {
+    const access = (actor: Principal, id: string) => domainVisible(options, actor, id);
+    options = { ...options, events: options.events ?? createSseWriter(dispatcher, options.sse, access) };
+  }
   const server = createServer({ maxHeaderSize: 16384, requestTimeout: 15000,
     headersTimeout: 5000, keepAliveTimeout: 5000, requireHostHeader: false }, async (req, res) => {
     try {
@@ -51,6 +57,7 @@ export function createControlPlaneServer(options: ControlPlaneOptions) {
       if (target.op === "workspace") return json(res, 200, workspace(options, actor));
       if (target.op === "events") {
         const stream = options.events ?? fail("UNAVAILABLE");
+        if ((req.headersDistinct["last-event-id"]?.length ?? 0) > 1) fail("INVALID_REQUEST");
         res.setHeader("Content-Type", "text/event-stream");
         await stream(req, res, actor, req.headers["last-event-id"] as string | undefined);
         return;
@@ -88,6 +95,7 @@ export function createControlPlaneServer(options: ControlPlaneOptions) {
       });
     },
     close() {
+      dispatcher?.close();
       return new Promise<void>((resolve, reject) => {
         if (!server.listening) return resolve();
         server.close(error => error ? reject(error) : resolve());

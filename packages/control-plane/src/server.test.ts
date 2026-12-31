@@ -180,7 +180,9 @@ test("snapshot boundary and authenticated SSE resume", () => fixture(async ({ cl
   snapshot: () => ({ cursor: "9", drafts: [] }),
   events(_req, res, _actor, last) {
     assert.equal(last, "9");
-    res.end('data: {"eventId":"10"}\n\n');
+    const event = { eventId: "10", timestamp: 1, attention: "live", type: "chat.delta",
+      data: { inboxSeq: 1, turnId: "ing:1", claimNo: 1, sessionId: "s", index: 0, delta: "text" } };
+    res.end(`id: 10\nevent: chat.delta\ndata: ${JSON.stringify(event)}\n\n`);
   },
 }));
 
