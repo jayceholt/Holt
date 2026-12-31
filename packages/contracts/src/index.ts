@@ -5,6 +5,7 @@ export * from "./node.js";
 export * from "./context.js";
 export * from "./control-plane.js";
 export * from "./guard.js";
+export * from "./approval.js";
 export * from "./ledger.js";
 export * from "./mailbox.js";
 export * from "./ingress-inbox.js";
