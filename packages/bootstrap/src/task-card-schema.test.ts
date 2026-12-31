@@ -25,8 +25,9 @@ function seed(db: DatabaseSync) {
     INSERT INTO route_entries VALUES ('cli:client_session:s','permanent_session','cli','s',
       'router_session','local','pi',NULL,NULL,1);`);
   for (const id of ["a", "b"]) {
-    db.prepare(`INSERT INTO task_ledger VALUES (?, 's','local','pi','queued','goal','[]','work',
-      '[]',NULL,'[]',1,1)`).run(id);
+    db.prepare(`INSERT INTO task_ledger(task_id,session_id,node_id,engine,status,goal,constraints_json,
+      workspace_ref,memory_hints_json,summary,artifact_refs_json,created_at,updated_at)
+      VALUES (?, 's','local','pi','queued','goal','[]','work','[]',NULL,'[]',1,1)`).run(id);
   }
 }
 
@@ -47,7 +48,7 @@ test("fresh v3 tables are strict and migrations are idempotent", t => {
   const rows = migrations.all();
   assert.deepEqual(rows.map(r => [r.version, r.name]), [
     [1, "phase0_initial_schema"], [2, "ingress_inbox_schema"], [3, "task_card_inbox_schema"],
-    [4, "card_routing_schema"], [5, "task_coordinator_schema"],
+    [4, "card_routing_schema"], [5, "task_coordinator_schema"], [6, "approval_gate_v1"],
   ]);
   assert.equal(db.prepare(`SELECT count(*) AS n FROM pragma_table_list
     WHERE name IN ('task_cards','task_attempts','card_inbox') AND strict=1`).get()?.n, 3);

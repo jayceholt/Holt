@@ -15,7 +15,7 @@ export const TASK_STATUS_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskS
   Object.freeze({
     queued: Object.freeze(["running", "cancelled", "failed"] as const),
     running: Object.freeze(["waiting_approval", "done", "failed", "cancelled"] as const),
-    waiting_approval: Object.freeze(["running", "cancelled", "failed"] as const),
+    waiting_approval: Object.freeze(["running", "queued", "cancelled", "failed"] as const),
     done: Object.freeze([] as const),
     failed: Object.freeze([] as const),
     cancelled: Object.freeze([] as const),

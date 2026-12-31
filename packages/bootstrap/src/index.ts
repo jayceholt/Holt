@@ -11,3 +11,4 @@ export { TASK_CARD_SCHEMA_DDL, installTaskCardContractChecks, verifyTaskCardSche
 export { tokenizeSql, type SqlToken } from "./sql-tokens.js";
 export * from "./card-routing-schema.js";
 export * from "./task-coordinator-schema.js";
+export * from "./approval-schema.js";

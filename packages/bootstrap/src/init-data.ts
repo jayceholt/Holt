@@ -1,3 +1,7 @@
+import {
+  APPROVAL_SCHEMA_NAME, APPROVAL_SCHEMA_VERSION, installApprovalSchema,
+  installApprovalContractChecks, verifyApprovalSchema,
+} from "./approval-schema.js";
 import { TASK_COORDINATOR_SCHEMA_DDL, installTaskCoordinatorContractChecks, verifyTaskCoordinatorSchema } from "./task-coordinator-schema.js";
 import { CARD_ROUTING_SCHEMA_DDL, installCardRoutingContractChecks, verifyCardRoutingSchema } from "./card-routing-schema.js";
 import { hasText, segment, installTaskCardContractChecks, verifyTaskCardSchema, TASK_CARD_SCHEMA_DDL } from "./task-card-schema.js";
@@ -393,6 +397,20 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
 
     if (db.prepare("SELECT name FROM schema_migrations WHERE version = 5").get()?.name !== "task_coordinator_schema") {
       throw new Error("Unexpected schema migration at version 5");
+    }
+
+    const existingV6 = db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(APPROVAL_SCHEMA_VERSION);
+    if (existingV6 && existingV6.name !== APPROVAL_SCHEMA_NAME) {
+      throw new Error(`Unexpected schema migration at version ${APPROVAL_SCHEMA_VERSION}`);
+    }
+    installApprovalSchema(db);
+    installApprovalContractChecks(db);
+    verifyApprovalSchema(db);
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(APPROVAL_SCHEMA_VERSION, APPROVAL_SCHEMA_NAME, nowMs);
+    if (db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(APPROVAL_SCHEMA_VERSION)?.name !== APPROVAL_SCHEMA_NAME) {
+      throw new Error(`Unexpected schema migration at version ${APPROVAL_SCHEMA_VERSION}`);
     }
 
     const localNode: NodeDescriptor = {

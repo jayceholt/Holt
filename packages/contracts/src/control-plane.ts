@@ -1,3 +1,4 @@
+import type { ApprovalTimeoutPolicy } from "./approval.js";
 import type { AttemptId } from "./task-card.js";
 import type { QueuePriority } from "./task-coordinator.js";
 import type { RoutingOutcome } from "./card-routing.js";
@@ -61,21 +62,56 @@ export interface ApprovalRequestedEvent {
   nodeId: NodeId;
   riskLevel: RiskLevel;
   actionSummary: string;
+  timeoutPolicy?: ApprovalTimeoutPolicy;
+  toolName?: string;
   details?: string;
   expiresAt?: TimestampMs;
   timestamp: TimestampMs;
 }
 
-/** Event emitted once an approval request has been resolved. */
-export interface ApprovalResolvedEvent {
+interface ApprovalResolvedEventBase {
   attemptId?: AttemptId;
   type: "approval.resolved";
   approvalId: string;
   taskId: TaskId;
   sessionId: SessionId;
-  decision: ApprovalDecision;
   decidedBy: string;
   reason?: string;
+  timestamp: TimestampMs;
+}
+
+/** Human-resolved approval event (optional `source` preserves legacy callers). */
+export interface HumanApprovalResolvedEvent extends ApprovalResolvedEventBase {
+  source?: "human";
+  decision: ApprovalDecision;
+}
+
+/** System timeout approval resolution event. */
+export interface TimeoutApprovalResolvedEvent extends ApprovalResolvedEventBase {
+  source: "timeout";
+  decision: "auto_cancel" | "downgrade";
+}
+
+/** Task lifecycle invalidation approval resolution event. */
+export interface TaskApprovalResolvedEvent extends ApprovalResolvedEventBase {
+  source: "task";
+  decision: "invalidated";
+}
+
+/** Event emitted once an approval request has been resolved. */
+export type ApprovalResolvedEvent =
+  | HumanApprovalResolvedEvent
+  | TimeoutApprovalResolvedEvent
+  | TaskApprovalResolvedEvent;
+
+export interface ApprovalOverdueEvent {
+  type: "approval.overdue";
+  approvalId: string;
+  taskId: TaskId;
+  attemptId?: AttemptId;
+  sessionId: SessionId;
+  timeoutPolicy: "keep_waiting";
+  expiresAt: TimestampMs;
   timestamp: TimestampMs;
 }
 
@@ -97,6 +133,7 @@ export type ControlPlaneEvent =
   | TaskUpdatedEvent
   | ApprovalRequestedEvent
   | ApprovalResolvedEvent
+  | ApprovalOverdueEvent
   | NodeHeartbeatEvent;
 
 /** Control-plane request to create a new logical session. */

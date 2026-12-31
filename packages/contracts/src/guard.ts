@@ -4,7 +4,11 @@ import type { ArtifactUri, NodeId, RiskLevel, TaskId, TimestampMs } from "./prim
 export type ToolHookPhase = "before_tool_call" | "after_tool_call";
 
 /** Action returned by a tool hook or default risk policy evaluation. */
-export type HookVerdictAction = "allow" | "deny_silent" | "require_human_approval";
+export type HookVerdictAction =
+  | "allow"
+  | "deny_silent"
+  | "require_human_approval"
+  | "allow_with_modified_args";
 
 /** Input payload passed to tool guard hooks around tool invocation. */
 export interface ToolHookInput {
@@ -16,12 +20,20 @@ export interface ToolHookInput {
 }
 
 /** Verdict returned by a tool guard hook. */
-export interface ToolHookVerdict {
-  action: HookVerdictAction;
+export type ToolHookVerdict = {
   reason?: string;
   overrideContent?: string;
   terminate?: boolean;
-}
+} & (
+  | {
+      action: Exclude<HookVerdictAction, "allow_with_modified_args">;
+      modifiedArgs?: never;
+    }
+  | {
+      action: "allow_with_modified_args";
+      modifiedArgs: Readonly<Record<string, unknown>>;
+    }
+);
 
 /** Reference to an oversized tool output spilled to an artifact file. */
 export interface OversizeSpillRef {

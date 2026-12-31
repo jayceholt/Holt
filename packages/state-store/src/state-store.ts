@@ -1,3 +1,5 @@
+import { SqliteApprovalExecutionStore } from "./approval-execution.js";
+import { SqliteApprovalStore } from "./approval-store.js";
 import { SqliteCoordinatorStore } from "./coordinator-store.js";
 import { SqliteCardRoutingStore } from "./card-routing-store.js";
 import { SqliteIngressCardHandoff } from "./ingress-card-handoff.js";
@@ -12,6 +14,8 @@ import { verifySchema } from "./sqlite.js";
 
 export class HoltStateStore {
   readonly db: DatabaseSync;
+  readonly approvals: SqliteApprovalStore;
+  readonly approvalExecution: SqliteApprovalExecutionStore;
   readonly routes: SqliteRouteTableStore;
   readonly tasks: SqliteTaskLedgerStore;
   readonly coordinator: SqliteCoordinatorStore;
@@ -24,6 +28,8 @@ export class HoltStateStore {
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.approvals = new SqliteApprovalStore(db);
+    this.approvalExecution = new SqliteApprovalExecutionStore(db);
     this.routes = new SqliteRouteTableStore(db);
     this.tasks = new SqliteTaskLedgerStore(db);
     this.coordinator = new SqliteCoordinatorStore(db);

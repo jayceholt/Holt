@@ -15,3 +15,4 @@ export * from "./node/owner-schema.js";
 export * from "./node/worktree.js";
 export * from "./node/supervisor.js";
 export * from "./lifecycle.js";
+export * from "./approval-bridge.js";
