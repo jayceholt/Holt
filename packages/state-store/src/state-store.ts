@@ -1,3 +1,4 @@
+import { SqliteIngressCardHandoff } from "./ingress-card-handoff.js";
 import { SqliteCardInboxStore } from "./card-inbox-store.js";
 import { SqliteTaskCardStore } from "./task-card-store.js";
 import { DatabaseSync } from "node:sqlite";
@@ -15,6 +16,7 @@ export class HoltStateStore {
   readonly mailbox: SqliteMailboxStore;
   readonly ingressInbox: SqliteIngressInboxStore;
   readonly cardInbox: SqliteCardInboxStore;
+  readonly cardHandoff: SqliteIngressCardHandoff;
 
   constructor(db: DatabaseSync) {
     this.db = db;
@@ -24,6 +26,7 @@ export class HoltStateStore {
     this.mailbox = new SqliteMailboxStore(db);
     this.ingressInbox = new SqliteIngressInboxStore(db);
     this.cardInbox = new SqliteCardInboxStore(db);
+    this.cardHandoff = new SqliteIngressCardHandoff(db);
   }
 
   static open(dbFilePath: string): HoltStateStore {
