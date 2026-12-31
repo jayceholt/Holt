@@ -3,3 +3,5 @@ export { SqliteTaskLedgerStore } from "./task-ledger-store.js";
 export { SqliteMailboxStore } from "./mailbox-store.js";
 export { SqliteIngressInboxStore } from "./ingress-inbox-store.js";
 export { HoltStateStore } from "./state-store.js";
+export { SqliteTaskCardStore, type CreateInitialAttemptInput, type SwitchAttemptInput } from "./task-card-store.js";
+export { inImmediateTx } from "./transaction.js";
