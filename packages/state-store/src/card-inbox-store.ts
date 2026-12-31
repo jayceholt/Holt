@@ -4,7 +4,7 @@ import {
   type CardId, type CardInboxRecord, type CardInboxStore, type TimestampMs,
 } from "@holt/contracts";
 import { sqliteText } from "./sqlite.js";
-import { inImmediateTx } from "./transaction.js";
+import { inImmediateTx, registerDbOwner } from "./transaction.js";
 
 type Row = Record<string, SQLOutputValue>;
 
@@ -110,7 +110,9 @@ const eligible = `EXISTS (
 )`;
 
 export class SqliteCardInboxStore implements CardInboxStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    registerDbOwner(this, db);
+  }
 
   get(cardSeq: number) {
     integer(cardSeq);
