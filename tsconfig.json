@@ -4,6 +4,8 @@
     { "path": "packages/contracts" },
     { "path": "packages/approval-gate" },
     { "path": "packages/task-coordinator" },
+    { "path": "packages/engine-gateway" },
+    { "path": "packages/mailbox-relay" },
     { "path": "packages/bootstrap" },
     { "path": "packages/state-store" },
     { "path": "packages/ingress-adapter" },
