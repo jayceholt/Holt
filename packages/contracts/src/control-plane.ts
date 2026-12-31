@@ -1,3 +1,4 @@
+import type { TriggerRecord, TriggerRunStatus } from "./trigger.js";
 import type { IngressInboxStatus } from "./ingress-inbox.js";
 import type { ReceiptReadyEvent } from "./worker-receipt.js";
 import type { ApprovalTimeoutPolicy } from "./approval.js";
@@ -480,7 +481,24 @@ export type ErrorCode = ControlPlaneError["error"]["code"];
 export type ErrorResponse = ControlPlaneError;
 
 /** Successful command response bodies. */
+export interface TriggerRunView {
+  readonly wakeId: string;
+  readonly scheduledAt: number;
+  readonly triggerRevision: number;
+  readonly status: TriggerRunStatus;
+  readonly attempts: number;
+  readonly inboxSeq: number | null;
+  readonly ingressStatus: IngressInboxStatus | null;
+  readonly errorCode: string | null;
+  readonly outcome:
+    | { kind: "wake_report"; summary: string }
+    | { kind: "delivered"; cardId: string }
+    | { kind: "rejected"; code: string }
+    | null;
+}
+
 export type CommandResult =
+  | TriggerRecord
   | IngressAccepted
   | CardInboxView
   | RerouteResult
