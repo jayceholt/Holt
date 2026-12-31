@@ -1,3 +1,4 @@
+import { CONTROL_SCHEMA_NAME, CONTROL_SCHEMA_VERSION, installControlSchema, verifyControlSchema } from "./control-schema.js";
 import {
   WORKER_SCHEMA_NAME, WORKER_SCHEMA_VERSION, installWorkerSchema,
   installWorkerContractChecks, verifyWorkerSchema,
@@ -428,6 +429,19 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
     ).run(WORKER_SCHEMA_VERSION, WORKER_SCHEMA_NAME, nowMs);
     if (db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(WORKER_SCHEMA_VERSION)?.name !== WORKER_SCHEMA_NAME) {
       throw new Error(`Unexpected schema migration at version ${WORKER_SCHEMA_VERSION}`);
+    }
+
+    const existingV8 = db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(CONTROL_SCHEMA_VERSION);
+    if (existingV8 && existingV8.name !== CONTROL_SCHEMA_NAME) {
+      throw new Error(`Unexpected schema migration at version ${CONTROL_SCHEMA_VERSION}`);
+    }
+    installControlSchema(db);
+    verifyControlSchema(db);
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(CONTROL_SCHEMA_VERSION, CONTROL_SCHEMA_NAME, nowMs);
+    if (db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(CONTROL_SCHEMA_VERSION)?.name !== CONTROL_SCHEMA_NAME) {
+      throw new Error(`Unexpected schema migration at version ${CONTROL_SCHEMA_VERSION}`);
     }
 
     const localNode: NodeDescriptor = {

@@ -148,13 +148,13 @@ const errors:Record<number,string> = {
   429:"操作过于频繁，请稍后再试。",
 };
 
-export function createHttpClient(log: Log): Client {
+export function createHttpClient(log: Log, request: (path: string, init: RequestInit) => Promise<Response> = fetch): Client {
   async function api(path: string, body?: unknown): Promise<unknown> {
     const method = body === undefined ? "GET" : "POST";
     const form = body instanceof FormData;
     const timer = AbortSignal.timeout(form ? 60000 : 15000);
     try {
-      const res = await fetch("/v1/" + path, {
+      const res = await request("/v1/" + path, {
         method, signal: timer, mode:"same-origin", credentials:"same-origin", cache:"no-store", redirect:"error",
         headers: form || method === "GET" ? {} : {"Content-Type":"application/json"},
         body: form ? body : JSON.stringify(body),

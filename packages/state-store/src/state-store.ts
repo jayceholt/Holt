@@ -1,3 +1,7 @@
+import { SqliteIngressCompletionStore } from "./ingress-completion-store.js";
+import { SqliteStreamClock } from "./stream-clock.js";
+import { SqliteControlCommandStore } from "./control-command-store.js";
+import { SqliteControlResultStore } from "./control-result-store.js";
 import { SqliteWorkerReceiptStore } from "./worker-receipt-store.js";
 import { SqliteWorkerRunStore } from "./worker-run-store.js";
 import { SqliteApprovalExecutionStore } from "./approval-execution.js";
@@ -16,6 +20,10 @@ import { verifySchema } from "./sqlite.js";
 
 export class HoltStateStore {
   readonly db: DatabaseSync;
+  readonly controlResults: SqliteControlResultStore;
+  readonly ingressCompletion: SqliteIngressCompletionStore;
+  readonly controlCommands: SqliteControlCommandStore;
+  readonly streamClock: SqliteStreamClock;
   readonly workerRuns: SqliteWorkerRunStore;
   readonly workerReceipts: SqliteWorkerReceiptStore;
   readonly approvals: SqliteApprovalStore;
@@ -33,6 +41,10 @@ export class HoltStateStore {
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.controlResults = new SqliteControlResultStore(db);
+    this.ingressCompletion = new SqliteIngressCompletionStore(db, this.controlResults);
+    this.controlCommands = new SqliteControlCommandStore(db);
+    this.streamClock = new SqliteStreamClock(db);
     this.workerRuns = new SqliteWorkerRunStore(db);
     this.workerReceipts = new SqliteWorkerReceiptStore(db);
     this.approvals = new SqliteApprovalStore(db);

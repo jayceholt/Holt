@@ -336,11 +336,16 @@ export class SqliteSchedulingStore {
       const args = [taskId, attemptId, nodeId, runEpoch];
       const row = this.db.prepare(`SELECT status FROM task_attempt_schedules WHERE ${match}`).get(...args);
       if (!row) return { ok: false, reason: "stale_or_not_draining" };
+      // Only execution confirmation makes a user stop terminal. Other drains retain their recovery policy.
+      const userStop = (row.status === "running" || row.status === "waiting_approval") &&
+        !!this.db.prepare(`SELECT 1 FROM mailbox_events WHERE event_id=? AND task_id=? AND node_id=?
+          AND direction='outbound' AND json_extract(payload_json,'$.reason')='user'`)
+          .get(JSON.stringify(["attempt.stop", attemptId, runEpoch]), taskId, nodeId);
       // Release the active-run uniqueness constraint before a recovery reservation.
       const runs = new SqliteWorkerRunStore(this.db);
       const workerRun = runs.get(attemptId, runEpoch);
       if (workerRun?.stopReason === null) {
-        const stopReason = row.status === "cancelled" || row.status === "superseded" ? row.status :
+        const stopReason = userStop ? "cancelled" : row.status === "cancelled" || row.status === "superseded" ? row.status :
           row.status === "running" || row.status === "waiting_approval" ? "session_lost" : "terminal";
         if (!runs.markStoppedInTx({ attemptId, runEpoch, stopReason, nowMs: time })) {
           throw new Error("Worker run stop conflict");
@@ -364,17 +369,21 @@ export class SqliteSchedulingStore {
       if (unsafe) {
         this.db.prepare("UPDATE approval_requests SET phase='uncertain' WHERE attempt_id=? AND phase='started'")
           .run(attemptId);
-      } else if (workerRun && current && !parked && (row.status === "running" || row.status === "waiting_approval")) {
+      } else if (!userStop && workerRun && current && !parked && (row.status === "running" || row.status === "waiting_approval")) {
         return this.replaceAttempt(fence, time, opts.queueAgingMs);
       }
       const recoveryMode: WorkerRecoveryMode = unsafe ? "fail_uncertain" : parked ? "resume_approval" : "finish_terminal";
-      const status: AttemptStatus = unsafe ? "failed" : ready ? "queued" :
+      const status: AttemptStatus = unsafe ? "failed" : userStop ? "cancelled" : ready ? "queued" :
         row.status === "running" ? opts.recoveryStatus ?? "queued" : row.status as AttemptStatus;
       const changed = status !== row.status;
       requireOne(this.db.prepare(`UPDATE task_attempt_schedules SET slot_phase='free',status=?,
         lease_until=NULL,hot_until=NULL,updated_at=max(updated_at,?) WHERE ${match}`)
         .run(status, time, ...args));
-      if (changed && status === "failed") {
+      if (userStop) {
+        this.db.prepare("UPDATE task_ledger SET active_attempt_id=NULL,run_fence=NULL WHERE task_id=? AND active_attempt_id=?")
+          .run(taskId, attemptId);
+      }
+      if (changed && (status === "failed" || status === "cancelled")) {
         invalidateInTx(this.db, taskId, attemptId, time);
         this.db.prepare("DELETE FROM task_queue WHERE attempt_id=?").run(attemptId);
         this.db.prepare("UPDATE task_attempts SET phase='closed',updated_at=max(updated_at,?) WHERE attempt_id=?")
@@ -383,7 +392,7 @@ export class SqliteSchedulingStore {
           .run(attemptId);
       }
       if (parked) new SqliteCoordinatorCardInboxTx(this.db).revokeAttemptClaims(fence, { runEpoch });
-      else (opts.cardInbox ?? (workerRun && new SqliteCoordinatorCardInboxTx(this.db)))?.revokeClaims(fence);
+      else (opts.cardInbox ?? (workerRun || userStop ? new SqliteCoordinatorCardInboxTx(this.db) : undefined))?.revokeClaims(fence);
       let requeued = false;
       if (current) {
         if (changed) {

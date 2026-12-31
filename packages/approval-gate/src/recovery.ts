@@ -69,7 +69,7 @@ function* scan<T, Cursor>(
   }
 }
 
-function signal(record: ApprovalRecord): ApprovalResolved {
+export function approvalSignal(record: ApprovalRecord): ApprovalResolved {
   const { approvalId, taskId, attemptId, toolCallId, sessionId, nodeId, decidedBy, decidedAt,
     outcome, editedArgs } = record;
   if (!decidedBy?.trim() || decidedAt === null || !Number.isSafeInteger(decidedAt) || decidedAt < 0) {
@@ -167,7 +167,7 @@ export class ApprovalRecovery {
       try {
         const released = await release(record);
         if (released === true) report.readyFencesReleased++;
-        await coordinator.onApprovalResolved(signal(record), { preserveOwner: released === "retained" });
+        await coordinator.onApprovalResolved(approvalSignal(record), { preserveOwner: released === "retained" });
         report.readyReplayed++;
       } catch (error) {
         this.reportError("ready_replay", error);

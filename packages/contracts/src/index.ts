@@ -4,6 +4,8 @@ export * from "./routing.js";
 export * from "./node.js";
 export * from "./context.js";
 export * from "./control-plane.js";
+export * from "./control-events.js";
+export * from "./foreground-llm.js";
 export * from "./guard.js";
 export * from "./approval.js";
 export * from "./ledger.js";
@@ -22,3 +24,10 @@ export * from "./task-coordinator.js";
 export * from "./engine.js";
 export * from "./worker-receipt.js";
 export * from "./tool-call.js";
+
+// Preserve existing package-level names while exposing the V1 protocols separately.
+export type { ApprovalResolution } from "./approval.js";
+export type { ApprovalResolution as ApprovalResolutionV1 } from "./control-plane.js";
+export type { ForegroundLlmPort } from "./worker-receipt.js";
+export type { ForegroundLlmPort as ForegroundLlmPortV1 } from "./foreground-llm.js";
+export * from "./ingress-completion.js";

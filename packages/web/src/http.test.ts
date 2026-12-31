@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import type { ControlPlaneEvent, SendMessageResponse } from "@holt/contracts";
 import { createHttpClient, isWorkspace } from "./http.js";
 import type { Connection, SendInput, Workspace } from "./model.js";
@@ -28,14 +28,14 @@ const ack: SendMessageResponse = {
     engine: "pi", reason: "会话已匹配" },
 };
 
-function mockApi(t: TestContext, handler: (path: string, init: RequestInit) => Response) {
+function testClient(handler: (path: string, init: RequestInit) => Response) {
   const requests: { path: string; init: RequestInit }[] = [];
   const logs: unknown[][] = [];
-  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+  const request = async (path: string, init: RequestInit) => {
     requests.push({ path, init });
     return handler(path, init);
-  });
-  return { requests, logs, client: createHttpClient((...entry) => logs.push(entry)) };
+  };
+  return { requests, logs, client: createHttpClient((...entry) => logs.push(entry), request) };
 }
 
 test("workspace validation checks embedded messages, ownership of results and approval decisions", () => {
@@ -50,7 +50,7 @@ test("workspace validation checks embedded messages, ownership of results and ap
   ]) assert.equal(isWorkspace({ ...workspace, ...patch }), false);
 });
 
-test("workspace reads all pages, encodes cursor values and keeps all endpoints same-origin", async t => {
+test("workspace reads all pages, encodes cursor values and keeps all endpoints same-origin", async () => {
   const pages: Record<string, unknown> = {
     "/v1/sessions?include=messages": { items: [], nextCursor: "a/&b" },
     "/v1/sessions?include=messages&cursor=a%2F%26b": { items: workspace.sessions, nextCursor: null },
@@ -59,7 +59,7 @@ test("workspace reads all pages, encodes cursor values and keeps all endpoints s
     "/v1/nodes": workspace.nodes,
     "/v1/approvals": workspace.approvals,
   };
-  const { requests, client } = mockApi(t, path => Response.json(pages[path]));
+  const { requests, client } = testClient(path => Response.json(pages[path]));
   assert.deepEqual(await client.read(), workspace);
   assert.deepEqual(requests.map(r => r.path).sort(), Object.keys(pages).sort());
   for (const { init } of requests) {
@@ -72,17 +72,17 @@ test("workspace reads all pages, encodes cursor values and keeps all endpoints s
   }
 });
 
-test("pagination stops on a repeated cursor instead of looping forever", async t => {
-  const { requests, client } = mockApi(t, path =>
+test("pagination stops on a repeated cursor instead of looping forever", async () => {
+  const { requests, client } = testClient(path =>
     Response.json(path.includes("/sessions") ? { items: [], nextCursor: "same" } :
       path.includes("/tasks") ? { items: [] } : []));
   await assert.rejects(client.read(), /接口约定/);
   assert.equal(requests.filter(r => r.path.includes("/sessions")).length, 2);
 });
 
-test("retrying the first message preserves the created session and the same message ID", async t => {
+test("retrying the first message preserves the created session and the same message ID", async () => {
   let failed = false;
-  const { requests, client, logs } = mockApi(t, path => {
+  const { requests, client, logs } = testClient(path => {
     if (path === "/v1/sessions") {
       return Response.json({ sessionId: "s1", nodeId: "mac", engine: "pi", createdAt: 1 });
     }
@@ -102,8 +102,8 @@ test("retrying the first message preserves the created session and the same mess
   assert.doesNotMatch(JSON.stringify(logs), /写周报|sensitive upstream information/);
 });
 
-test("steering requires an existing session and never redirects a request to a preferred node", async t => {
-  const { requests, client } = mockApi(t, () => Response.json({
+test("steering requires an existing session and never redirects a request to a preferred node", async () => {
+  const { requests, client } = testClient(() => Response.json({
     ...ack, routeDecision: { ...ack.routeDecision, action: "steer_worker", activeTaskId: "t1" },
   }));
   await assert.rejects(client.send({ ...input, taskId: "t1" }), /指定会话/);
@@ -116,17 +116,17 @@ test("steering requires an existing session and never redirects a request to a p
   assert.equal(body.anchor.clientSessionId, "s1");
 });
 
-test("send rejects an unrelated turn, negative receipt or malformed server response", async t => {
+test("send rejects an unrelated turn, negative receipt or malformed server response", async () => {
   let response: unknown;
-  const { client } = mockApi(t, () => Response.json(response));
+  const { client } = testClient(() => Response.json(response));
   for (response of [{ ...ack, sessionId: "other" }, { ...ack, accepted: false },
                     { ...ack, routeDecision: {} }, { ...ack, reply: { summary: "bad" } }]) {
     await assert.rejects(client.send({ ...input, sessionId: "s1" }), /接口约定/);
   }
 });
 
-test("approval parameters and cancellation are sent once; conflicts and invalid paths are explicit", async t => {
-  const { requests, client } = mockApi(t, path => path.endsWith("decision") ?
+test("approval parameters and cancellation are sent once; conflicts and invalid paths are explicit", async () => {
+  const { requests, client } = testClient(path => path.endsWith("decision") ?
     new Response(null, { status: 204 }) : new Response(null, { status: 409 }));
   const decision = { approvalId: "a b", decision: "edit_args" as const, editedArgs: { branch: "fix/one" },
     decidedBy: "user", decidedAt: 10 };
@@ -138,9 +138,9 @@ test("approval parameters and cancellation are sent once; conflicts and invalid 
   assert.deepEqual(JSON.parse(String(requests[1]?.init.body)), { taskId: "t1" });
 });
 
-test("file uploads use the browser multipart boundary; artifact reads use an encoded logical URI", async t => {
+test("file uploads use the browser multipart boundary; artifact reads use an encoded logical URI", async () => {
   const ref = { kind: "file", uri: "upload://f1", name: "notes.txt" };
-  const { requests, client } = mockApi(t, path => path.endsWith("attachments") ?
+  const { requests, client } = testClient(path => path.endsWith("attachments") ?
     Response.json(ref) : Response.json({ name: "周报.md", text: "完成" }));
   const file = new File(["notes"], ref.name, { type: "text/plain" });
   assert.deepEqual(await client.upload(file), ref);
@@ -155,8 +155,8 @@ test("file uploads use the browser multipart boundary; artifact reads use an enc
   assert.equal(requests.length, 2);
 });
 
-test("a non-JSON success body is not treated as an accepted command", async t => {
-  const { client } = mockApi(t, () => new Response("<html>Login</html>"));
+test("a non-JSON success body is not treated as an accepted command", async () => {
+  const { client } = testClient(() => new Response("<html>Login</html>"));
   await assert.rejects(client.cancel("t1"), /无法解析/);
 });
 

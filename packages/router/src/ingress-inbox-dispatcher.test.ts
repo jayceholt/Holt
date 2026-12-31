@@ -101,14 +101,14 @@ class MemoryInbox implements IngressInboxStore {
 function prompt(id: string, conversationKey = "room", task?: string) {
   return snapshotIngressMessage({
     category: "prompt", source: "web_prompt", correlationId: id, receivedAt: 0,
-    envelope: { channel: "web", conversationKey, messageId: id, anchor: task ? { explicitTaskId: task } : {} },
+    envelope: { channel: "web_client", conversationKey, messageId: id, anchor: task ? { explicitTaskId: task } : {} },
   });
 }
 
 function command(id: string) {
   return snapshotIngressMessage({
     category: "command", source: "command", correlationId: id, receivedAt: 0,
-    channel: "web", conversationKey: "room", command: { op: "status" },
+    channel: "web_client", conversationKey: "room", command: { op: "status" },
   });
 }
 
@@ -316,7 +316,7 @@ test("drain includes work admitted while the first handler is running", async ()
   assert.deepEqual(store.statuses(), ["done", "done"]);
 });
 
-test("stop closes admission and rejects drain immediately but waits for durable settlements", async () => {
+test("stop closes admission and rejects drain immediately but waits for cancelled handlers", async () => {
   const store = new MemoryInbox();
   const slow = gate();
   const d = new IngressInboxDispatcher({ store, dispatch: async (_, row) => {
@@ -339,7 +339,7 @@ test("stop closes admission and rejects drain immediately but waits for durable 
   slow.release();
   await stopping;
   assert.equal(d.getState(), "stopped");
-  assert.deepEqual(store.statuses(), ["done", "failed", "pending"]);
+  assert.deepEqual(store.statuses(), ["processing", "processing", "pending"]);
 });
 
 test("stop during start prevents running and claiming", async () => {

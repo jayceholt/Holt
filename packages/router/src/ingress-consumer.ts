@@ -1,7 +1,8 @@
+import { claimContext, type CommittedBatch, type IngressClaimContext } from "./ingress-completion.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { types } from "node:util";
 import type {
-  CardId, DisambiguationStore, IngressAcceptedResponse, IngressInboxRecord, IngressInboxRecoveryResult,
+  ControlEventSink, IngressCompletionPort, CardId, DisambiguationStore, IngressAcceptedResponse, IngressInboxRecord, IngressInboxRecoveryResult,
   IngressInboxStore, PreparedRoute, RoutingCommitPort, RoutingCommitResult, RoutingEventRecord,
   RoutingReceiptStore, RoutingScope, TimestampMs,
 } from "@holt/contracts";
@@ -27,6 +28,9 @@ export interface CardRoutingConsumerOptions {
   handlers: Handlers | readonly AnyRouterCategoryHandler<PreparedRoute>[] | RouterHandlerRegistry<PreparedRoute>;
   ingressInbox: IngressInboxStore;
   routingCommit: RoutingCommitPort;
+  /** Atomic foreground completion. Commands and wakes retain the routing committer. */
+  completion?: IngressCompletionPort;
+  eventSink?: ControlEventSink;
   pending: Pick<DisambiguationStore, "expireBatch">;
   receipts: Pick<RoutingReceiptStore, "listUndelivered" | "markDelivered">;
   resolveScope: CardRoutingScopeResolver;
@@ -60,13 +64,16 @@ const HANDLER_GET = RouterHandlerRegistry.prototype.get;
 
 export class CardRoutingConsumer {
   private readonly evaluateGuards: (message: UnifiedIngressMessage) => Promise<void>;
-  private readonly categoryHandlers = new Map<UnifiedIngressMessage["category"], (message: UnifiedIngressMessage) => Promise<PreparedRoute>>();
+  private readonly controllers = new Set<AbortController>();
+  private readonly categoryHandlers = new Map<UnifiedIngressMessage["category"], (message: UnifiedIngressMessage, context: IngressClaimContext) => Promise<PreparedRoute>>();
   private readonly inboxEnqueue: IngressInboxStore["enqueue"];
   private readonly inboxClaimNext: IngressInboxStore["claimNext"];
   private readonly inboxGetBySeq: IngressInboxStore["getBySeq"];
   private readonly inboxMarkFailed: IngressInboxStore["markFailed"];
   private readonly inboxRecover: IngressInboxStore["recoverProcessing"];
   private readonly inboxListPending: IngressInboxStore["listPending"];
+  private readonly completion?: IngressCompletionPort;
+  private readonly publish?: ControlEventSink["publish"];
   private readonly commitRoute: RoutingCommitPort["commit"];
   private readonly expireBatch: DisambiguationStore["expireBatch"];
   private readonly listUndelivered: RoutingReceiptStore["listUndelivered"];
@@ -114,6 +121,11 @@ export class CardRoutingConsumer {
     this.inboxMarkFailed = checkMethod(opts.ingressInbox, "markFailed");
     this.inboxRecover = checkMethod(opts.ingressInbox, "recoverProcessing");
     this.inboxListPending = checkMethod(opts.ingressInbox, "listPending");
+    if (opts.completion !== undefined) this.completion = {
+      commitProcessed: checkMethod(opts.completion, "commitProcessed"),
+      commitFailed: checkMethod(opts.completion, "commitFailed"),
+    };
+    if (opts.eventSink !== undefined) this.publish = checkMethod(opts.eventSink, "publish");
     this.commitRoute = checkMethod(opts.routingCommit, "commit");
     this.expireBatch = checkMethod(opts.pending, "expireBatch");
     this.listUndelivered = checkMethod(opts.receipts, "listUndelivered");
@@ -270,6 +282,7 @@ export class CardRoutingConsumer {
   private fail(error: unknown) {
     this.fault = error;
     this.state = "faulted";
+    for (const controller of this.controllers) controller.abort();
     clearInterval(this.timer);
   }
 
@@ -290,11 +303,14 @@ export class CardRoutingConsumer {
         const lane = record.laneKey;
         this.lanes.add(lane);
         this.counts[priority]++;
+        const controller = new AbortController();
+        this.controllers.add(controller);
         const token = Symbol("work");
         const task = Promise.resolve()
-          .then(() => this.taskContext.run(token, () => this.process(Object.freeze(record))))
+          .then(() => this.taskContext.run(token, () => this.process(Object.freeze(record), controller)))
           .catch(error => this.fail(error))
           .finally(() => {
+            this.controllers.delete(controller);
             this.work.delete(token);
             this.lanes.delete(lane);
             this.counts[priority]--;
@@ -306,27 +322,55 @@ export class CardRoutingConsumer {
     }
   }
 
-  private async process(record: IngressInboxRecord) {
+  private async process(record: IngressInboxRecord, controller: AbortController) {
     let result: RoutingCommitResult;
+    let scope: RoutingScope;
+    let prepared: PreparedRoute;
+    const completion = record.category === "prompt" ? this.completion : undefined;
     try {
       const message = snapshotIngressMessage(record.payload);
       const meta = deriveIngressRoutingMeta(message);
       if (message.category !== record.category || meta.sourceEventId !== record.sourceEventId ||
           meta.priority !== record.priority || meta.laneKey !== record.laneKey) invalid("INVALID_MESSAGE", "claim");
-      const scope = this.resolveScope(message);
-      const prepared = await this.categoryHandlers.get(message.category)!(message);
-      result = this.commitRoute(record, scope, prepared, this.now());
+      scope = this.resolveScope(message);
+      prepared = await this.categoryHandlers.get(message.category)!(message, claimContext(record, controller.signal));
     } catch (cause) {
+      if (controller.signal.aborted) return;
       const code = "ROUTING_FAILED";
-      // A commit may have succeeded before its caller observed an exception.
-      const current = this.inboxGetBySeq(record.inboxSeq);
-      if (current?.status === "processing" && current.attempts === record.attempts) {
-        this.inboxMarkFailed(record.inboxSeq, record.attempts, code, this.now());
+      if (completion) {
+        const outcome = completion.commitFailed(record, cause);
+        if (outcome.status === "stale_claim") return controller.abort();
+        this.publishBatch(outcome.batch);
+      } else if (!this.inboxMarkFailed(record.inboxSeq, record.attempts, code, this.now())) {
+        return controller.abort();
       }
       await this.notifyError(record, code, cause);
       return;
     }
+
+    if (controller.signal.aborted) return;
+    // Never convert a failed commit into a second settlement.
+    if (completion) {
+      const outcome = completion.commitProcessed(record, { kind: "posted", scope, route: prepared });
+      if (outcome.status === "stale_claim") return controller.abort();
+      this.publishBatch(outcome.batch);
+      if (!outcome.batch.routing) return;
+      result = outcome.batch.routing;
+    } else {
+      try {
+        result = this.commitRoute(record, scope, prepared, this.now());
+      } catch (error) {
+        // A legacy committer can throw after committing a durable receipt.
+        const current = this.inboxGetBySeq(record.inboxSeq);
+        if (controller.signal.aborted || current?.status !== "processing" || current.attempts !== record.attempts) return;
+        const code = "ROUTING_FAILED";
+        if (!this.inboxMarkFailed(record.inboxSeq, record.attempts, code, this.now())) return controller.abort();
+        await this.notifyError(record, code, error);
+        return;
+      }
+    }
     if (result.kind === "lost_claim") {
+      controller.abort();
       try { await this.onLostClaim?.(record); } catch (cause) { await this.notifyError(record, "OBSERVER_FAILED", cause); }
       return;
     }
@@ -348,6 +392,12 @@ export class CardRoutingConsumer {
     await this.deliver(result.event, this.now());
   }
 
+  private publishBatch(batch: CommittedBatch) {
+    for (const event of batch.events) {
+      try { void Promise.resolve(this.publish?.(event)).catch(() => {}); } catch { /* observer only */ }
+    }
+  }
+
   private async notifyError(record: IngressInboxRecord, code: string, cause: unknown) {
     try { await this.onError?.(record, code, cause); } catch { /* observer only */ }
   }
@@ -367,6 +417,7 @@ export class CardRoutingConsumer {
 
   async stop() {
     if (this.state !== "faulted" && this.state !== "stopped") this.state = "stopping";
+    for (const controller of this.controllers) controller.abort();
     clearInterval(this.timer);
     // Re-entrant stop from inside an active callback signals shutdown without risking sibling deadlock;
     // the last completing task transitions state to "stopped" via maybeFinishStop().

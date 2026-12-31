@@ -6,12 +6,14 @@ const dist = new URL("./dist/", import.meta.url);
 const modules = new Map();
 
 async function collect(id) {
-  if (!/^\.\/[\w.-]+\.js$/.test(id) || id.endsWith(".test.js")) {
+  const primitives = id === "@holt/contracts";
+  if (!primitives && (!/^\.\/[\w.-]+\.js$/.test(id) || id.endsWith(".test.js"))) {
     throw new Error(`Unsupported web module: ${id}`);
   }
   if (modules.has(id)) return;
 
-  const source = await readFile(new URL(id, dist), "utf8");
+  // Only the browser-safe URI helpers are needed from the contracts package.
+  const source = await readFile(new URL(primitives ? "../../contracts/dist/primitives.js" : id, dist), "utf8");
   const file = ts.createSourceFile(id, source, ts.ScriptTarget.ES2022);
   const dependencies = new Set();
   function visit(node) {
