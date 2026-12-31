@@ -1,0 +1,61 @@
+import type {
+  AttemptStart, AttemptWakeReason, CardClaimToken, DriverToolPort, RunFence, StaticPrefixSpec, TimestampMs,
+  WorkerEngine, WorkerReceiptEnvelope, WorkerRunBinding,
+} from "@holt/contracts";
+
+export interface PrefixLoaderPort {
+  load(spec: StaticPrefixSpec): Promise<readonly string[]>;
+}
+
+export interface ActiveWorkerRunSnapshot {
+  readonly binding: WorkerRunBinding;
+  readonly engine: WorkerEngine;
+  readonly model: string;
+  readonly prefix: StaticPrefixSpec;
+}
+
+export interface WorkerRunLookupPort {
+  getActiveRun(fence: RunFence): ActiveWorkerRunSnapshot | undefined;
+}
+
+export type FencedClaimResult =
+  | { readonly kind: "claimed"; readonly token: CardClaimToken; readonly guidance: string }
+  | { readonly kind: "empty" }
+  | { readonly kind: "blocked_head"; readonly retryAt?: TimestampMs }
+  | { readonly kind: "stale_fence" };
+
+export interface FencedCheckpointPort {
+  claimWithGuidance(binding: WorkerRunBinding, engine: WorkerEngine, leaseMs: number): FencedClaimResult;
+  beginApply(binding: WorkerRunBinding, engine: WorkerEngine, token: CardClaimToken): boolean;
+}
+
+export interface ReceiptSubmitResult {
+  readonly outcome: "progress" | "continue_card_inbox" | "settled" | "stale" | "invalid";
+  readonly nextTurnNo?: number;
+}
+
+export interface WorkerReceiptSinkPort {
+  submit(envelope: WorkerReceiptEnvelope): Promise<ReceiptSubmitResult>;
+}
+
+export interface EngineSessionHandle {
+  wake(reason: AttemptWakeReason): Promise<"accepted" | "session_lost">;
+  stop(): Promise<"stopped" | "unconfirmed">;
+}
+
+export interface EngineSessionCreateInput {
+  readonly start: AttemptStart;
+  readonly worktreeDir: string;
+  readonly branch: string;
+}
+
+export interface CheckpointOptions {
+  readonly prefixLoader: PrefixLoaderPort;
+  readonly runLookup: WorkerRunLookupPort;
+  readonly checkpoint: FencedCheckpointPort;
+  readonly receiptSink: WorkerReceiptSinkPort;
+  readonly createToolPort?: (active: ActiveWorkerRunSnapshot) => DriverToolPort;
+  readonly leaseMs?: number;
+  readonly now?: () => number;
+  readonly onSessionFault?: (fence: RunFence, reason: "protocol_fault" | "session_lost", error: unknown) => void | Promise<void>;
+}

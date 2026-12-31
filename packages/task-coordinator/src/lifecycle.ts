@@ -7,6 +7,7 @@ import type { TaskScheduler, ScheduleDispatchResult } from "./scheduler.js";
 import type { CardInboxTx, CoordinatorClock, LifecycleStorePort, MailboxPort, StartupRepairResult, SweptAttempt } from "./ports.js";
 
 export interface CoordinatorLifecycleOptions {
+  workerRuntime?: boolean;
   coordinator: TaskCoordinator;
   scheduler: TaskScheduler;
   store: LifecycleStorePort;
@@ -74,7 +75,8 @@ export class CoordinatorLifecycle {
     const counts = { started: 0, woken: 0, stopped: 0, broadcasted: 0, skipped: 0, errors: 0 };
     const failedFences = new Set<string>();
     const broadcasts: MailboxEvent[] = [];
-    for (const event of mailbox.listPending("outbound")) {
+    const pending = [...mailbox.listPending("outbound")];
+    for (const event of pending) {
       const { kind } = event.payload;
       if (kind === "task.updated" || kind === "approval.requested" || kind === "approval.resolved") {
         broadcasts.push(event);
@@ -116,7 +118,8 @@ export class CoordinatorLifecycle {
           // A held start is already confirmed. Only a live held writer may receive a wake.
           const eligible = current && (kind === "attempt.start" ? attempt.slotPhase === "starting" :
             attempt.slotPhase === "held" && attempt.leaseUntil !== null && attempt.leaseUntil > this.now() &&
-            (event.payload.reason !== "approval_resolved" ||
+            ((event.payload.reason !== "approval_resolved" &&
+              (event.payload.reason !== "run_confirmed" || event.payload.turnNo === undefined)) ||
               (Number.isSafeInteger(event.payload.turnNo) && attempt.turnNo === event.payload.turnNo)));
           if (!eligible) {
             mailbox.ack(event.eventId);
@@ -138,8 +141,16 @@ export class CoordinatorLifecycle {
             fail();
             continue;
           }
-          if (store.scheduling.confirmStarted(fence, this.now, this.policy.leaseMs).ok) counts.started++;
-          else {
+          const confirmed = store.scheduling.confirmStarted(fence, this.now, this.policy.leaseMs,
+            { workerRuntime: this.options.workerRuntime });
+          if (confirmed.ok) {
+            counts.started++;
+            if (confirmed.gateFence) {
+              const id = JSON.stringify(["attempt.wake", fence.attemptId, fence.runEpoch, "run_confirmed"]);
+              const wake = mailbox.get ? mailbox.get(id) : mailbox.listPending("outbound").find(item => item.eventId === id);
+              if (wake && !wake.consumed && wake.direction === "outbound") pending.push(wake);
+            }
+          } else {
             const latest = coordinator.listAttempts(fence.taskId).find(a => a.attemptId === fence.attemptId);
             const latestCard = coordinator.getCard(fence.taskId);
             const alreadyHeld = latestCard?.currentAttemptId === fence.attemptId &&
@@ -152,8 +163,15 @@ export class CoordinatorLifecycle {
           }
         } else if (kind === "attempt.wake") {
           const result = await runtime.wake(fence, event.payload.reason as AttemptWakeReason);
-          if (result === "session_lost") store.scheduling.markDrainingForSessionLost(fence, this.now);
-          else counts.woken++;
+          if (result === "session_lost") {
+            store.scheduling.markDrainingForSessionLost(fence, this.now);
+            if (event.payload.reason === "run_confirmed") { fail(); continue; }
+          } else if (result === "accepted") {
+            counts.woken++;
+          } else {
+            fail();
+            continue;
+          }
         } else {
           if (await runtime.stop(fence) !== "stopped") { fail(); continue; }
           this.confirmStopped(fence);

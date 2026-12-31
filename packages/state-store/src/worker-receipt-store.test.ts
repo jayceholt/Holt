@@ -162,18 +162,21 @@ test("progress leases, retry, keyset paging and atomic authorized ACK", t => {
 });
 
 test("pending guidance advances turn and only an applying claim can settle", t => {
-  const { store, receipts, envelope, settle } = fixture(t);
+  const { store, receipts, envelope, settle, fence } = fixture(t);
   const { cardSeq } = settle.cardInbox.appendOnce({ taskId: "task", sourceEventId: "guide",
     guidance: "check", interruptCurrentTool: false, createdAt: 12 });
   receipts.persistReceipt(envelope(), 12);
   assert.equal(receipts.settleReceipt(settle).kind, "continue_card_inbox");
-  const claim = store.cardInbox.claimNext("task", attemptId, 13, 100)!;
+  const { binding } = store.workerRuns.getActiveRun(fence, () => 13)!;
+  const resultClaim = store.cardInbox.claimNextFenced(binding, "pi", 13, 100);
+  assert.equal(resultClaim.kind, "claimed");
+  const claim = resultClaim.token;
   const e = { ...envelope(2), appliedClaim: claim };
   receipts.persistReceipt(e, 14);
   const input = { ...settle, eventId: e.receiptId };
   assert.throws(() => receipts.settleReceipt(input), WorkerReceiptSettlementError);
   assert.equal(receipts.get(e.receiptId)?.outcome, "received");
-  assert.ok(store.cardInbox.beginApply(claim, 14));
+  assert.ok(store.cardInbox.beginApplyFenced(binding, "pi", claim, 14));
   const result = receipts.settleReceipt(input);
   assert.equal(result.kind, "settled");
   assert.equal(result.appliedThrough, cardSeq);
@@ -223,11 +226,14 @@ test("ledger fence rotation blocks a current turn without acting on guidance", t
 });
 
 test("rejected settlement restores the applying claim and records stale", t => {
-  const { store, db, receipts, envelope, settle } = fixture(t);
+  const { store, db, receipts, envelope, settle, fence } = fixture(t);
   settle.cardInbox.appendOnce({ taskId: "task", sourceEventId: "guide",
     guidance: "check", interruptCurrentTool: false, createdAt: 12 });
-  const claim = store.cardInbox.claimNext("task", attemptId, 13, 100)!;
-  assert.ok(store.cardInbox.beginApply(claim, 14));
+  const { binding } = store.workerRuns.getActiveRun(fence, () => 13)!;
+  const resultClaim = store.cardInbox.claimNextFenced(binding, "pi", 13, 100);
+  assert.equal(resultClaim.kind, "claimed");
+  const claim = resultClaim.token;
+  assert.ok(store.cardInbox.beginApplyFenced(binding, "pi", claim, 14));
   receipts.persistReceipt({ ...envelope(), appliedClaim: claim }, 14);
   const row = () => db.prepare("SELECT * FROM card_inbox").get();
   const before = row();

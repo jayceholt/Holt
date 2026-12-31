@@ -1,3 +1,4 @@
+import { SqliteWorkerRunStore } from "./worker-run-store.js";
 import type { AttemptId, AttemptStatus, TaskId } from "@holt/contracts";
 import { checkInboxOwner, SqliteCoordinatorCardInboxTx, type CoordinatorCardInboxTx } from "./attempt-store.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -18,11 +19,12 @@ export interface ReservedAttemptSlot {
   readonly ticket: number;
   readonly revision: number;
   readonly startDeadline: TimestampMs;
+  readonly gateFence?: string;
   readonly startEventId: string;
 }
 
 export type ConfirmStartedResult =
-  | { readonly ok: true; readonly turnNo: number; readonly leaseUntil: TimestampMs }
+  | { readonly ok: true; readonly gateFence?: string; readonly turnNo: number; readonly leaseUntil: TimestampMs }
   | { readonly ok: false; readonly reason: "stale_or_expired" };
 
 type Time = TimestampMs | (() => TimestampMs);
@@ -65,7 +67,8 @@ function requireOne(result: { changes: number | bigint }) {
 }
 
 export class SqliteSchedulingStore {
-  constructor(private readonly db: DatabaseSync, private readonly attempts: SqliteAttemptStore) {
+  constructor(private readonly db: DatabaseSync, private readonly attempts: SqliteAttemptStore,
+    private readonly defaults: { workerRuntime?: boolean } = {}) {
     registerDbOwner(this, db);
   }
 
@@ -99,7 +102,7 @@ export class SqliteSchedulingStore {
     return this.db.isTransaction ? rank() : immediate(this.db, rank);
   }
 
-  reserveNextSlot(now: Time, policy?: Partial<CoordinatorPolicy>): ReservedAttemptSlot | undefined {
+  reserveNextSlot(now: Time, policy?: Partial<CoordinatorPolicy>, options?: { workerRuntime?: boolean }): ReservedAttemptSlot | undefined {
     const effective = { ...DEFAULT_COORDINATOR_POLICY, ...policy };
     for (const [key, value] of Object.entries(effective)) integer(value, key === "nodeFreshMs" ? 0 : 1);
 
@@ -192,17 +195,26 @@ export class SqliteSchedulingStore {
       this.attempts.enqueueMailboxOnce({ eventId: startEventId, direction: "outbound", taskId, nodeId,
         createdAt: nowMs, payload: { kind: "attempt.start", fence, dispatch, spec, baseOid } });
       this.attempts.emitTaskUpdated(taskId, nowMs);
-      return { fence, dispatch, spec, baseOid, ticket, revision, startDeadline, startEventId };
+      const priorRun = this.db.prepare("SELECT 1 FROM main.worker_runs WHERE attempt_id = ? LIMIT 1").get(attemptId);
+      const run = priorRun || (options?.workerRuntime ?? this.defaults.workerRuntime)
+        ? new SqliteWorkerRunStore(this.db).recordRunInTx({ attemptId, runEpoch: fence.runEpoch, nowMs }) : undefined;
+      return { fence, dispatch, spec, baseOid, ticket, revision, startDeadline, startEventId,
+        ...(run && { gateFence: run.gateFence }) };
     });
   }
 
-  confirmStarted(fence: RunFence, now: Time, leaseMs = DEFAULT_COORDINATOR_POLICY.leaseMs): ConfirmStartedResult {
+  confirmStarted(fence: RunFence, now: Time, leaseMs = DEFAULT_COORDINATOR_POLICY.leaseMs,
+    options?: { workerRuntime?: boolean }): ConfirmStartedResult {
     const checked = validateRunFence(fence);
     if (!checked.ok) throw new RangeError(checked.errors.join(", "));
     integer(leaseMs, 1);
     const { taskId, attemptId, nodeId, runEpoch } = checked.value;
     return immediate<ConfirmStartedResult>(this.db, () => {
       const nowMs = sample(now);
+      const run = new SqliteWorkerRunStore(this.db).get(attemptId, runEpoch);
+      if (run ? run.stopReason !== null : (options?.workerRuntime ?? this.defaults.workerRuntime)) {
+        return { ok: false, reason: "stale_or_expired" };
+      }
       const leaseUntil = integer(nowMs + leaseMs);
       const row = this.db.prepare(`UPDATE task_attempt_schedules
         SET slot_phase = 'held', turn_no = turn_no + 1, lease_until = ?, updated_at = max(updated_at, ?)
@@ -217,14 +229,28 @@ export class SqliteSchedulingStore {
             AND status IN ('running', 'waiting_approval') AND slot_phase = 'held' AND lease_until > ?
             AND EXISTS (SELECT 1 FROM task_card_schedules WHERE task_id = ? AND current_attempt_id = ?)`)
           .get(taskId, attemptId, nodeId, runEpoch, nowMs, taskId, attemptId);
-        if (held) {
-          return { ok: true, turnNo: Number(held.turn_no), leaseUntil: Number(held.lease_until) };
+        if (held && (!run || this.db.prepare(`SELECT 1 FROM task_ledger
+          WHERE task_id=? AND active_attempt_id=? AND run_fence=?`).get(taskId, attemptId, run.gateFence))) {
+          return { ok: true, turnNo: Number(held.turn_no), ...(run && { gateFence: run.gateFence }), leaseUntil: Number(held.lease_until) };
         }
         return { ok: false, reason: "stale_or_expired" };
       }
       requireOne(this.db.prepare(`UPDATE task_attempts SET phase = 'ready', updated_at = max(updated_at, ?)
         WHERE attempt_id = ?`).run(nowMs, attemptId));
-      return { ok: true, turnNo: Number(row.turn_no), leaseUntil };
+      const turnNo = Number(row.turn_no);
+      if (run) {
+        requireOne(this.db.prepare(`UPDATE task_ledger SET active_attempt_id=?,run_fence=?,updated_at=max(updated_at,?)
+          WHERE task_id=? AND status='running' AND EXISTS (
+            SELECT 1 FROM task_card_schedules c JOIN worker_runs r ON r.attempt_id=c.current_attempt_id
+            WHERE c.task_id=? AND c.current_attempt_id=? AND r.run_epoch=? AND r.gate_fence=? AND r.stop_reason IS NULL)`)
+          .run(attemptId, run.gateFence, nowMs, taskId, taskId, attemptId, runEpoch, run.gateFence));
+        this.attempts.enqueueMailboxOnce({
+          eventId: JSON.stringify(["attempt.wake", attemptId, runEpoch, "run_confirmed"]),
+          direction: "outbound", taskId, nodeId, createdAt: nowMs,
+          payload: { kind: "attempt.wake", fence: checked.value, reason: "run_confirmed", turnNo },
+        });
+      }
+      return { ok: true, turnNo, leaseUntil, ...(run && { gateFence: run.gateFence }) };
     });
   }
 
@@ -281,6 +307,15 @@ export class SqliteSchedulingStore {
       const args = [taskId, attemptId, nodeId, runEpoch];
       const row = this.db.prepare(`SELECT status FROM task_attempt_schedules WHERE ${match}`).get(...args);
       if (!row) return { ok: false, reason: "stale_or_not_draining" };
+      // Release the active-run uniqueness constraint before a recovery reservation.
+      const runs = new SqliteWorkerRunStore(this.db);
+      if (runs.getActive(attemptId)?.runEpoch === runEpoch) {
+        const stopReason = row.status === "cancelled" || row.status === "superseded" ? row.status :
+          row.status === "running" ? "session_lost" : "terminal";
+        if (!runs.markStoppedInTx({ attemptId, runEpoch, stopReason, nowMs: time })) {
+          throw new Error("Worker run stop conflict");
+        }
+      }
       const has = (state: string) => !!this.db.prepare(
         "SELECT 1 FROM task_approval_bindings WHERE attempt_id=? AND state=?").get(attemptId, state);
       // Execution may already have committed an external side effect.
