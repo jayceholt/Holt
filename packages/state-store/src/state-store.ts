@@ -15,6 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { SqliteRouteTableStore } from "./route-table-store.js";
 import { SqliteTaskLedgerStore } from "./task-ledger-store.js";
 import { SqliteMailboxStore } from "./mailbox-store.js";
+import { SqliteTriggerStore } from "./trigger-store.js";
 import { SqliteIngressInboxStore } from "./ingress-inbox-store.js";
 import { verifySchema } from "./sqlite.js";
 
@@ -34,6 +35,7 @@ export class HoltStateStore {
   readonly cards: SqliteTaskCardStore;
   readonly mailbox: SqliteMailboxStore;
   readonly ingressInbox: SqliteIngressInboxStore;
+  readonly triggers: SqliteTriggerStore;
   readonly workerCheckpoints: SqliteWorkerCheckpointStore;
   readonly cardInbox: SqliteCardInboxStore;
   readonly cardRouting: SqliteCardRoutingStore;
@@ -55,6 +57,7 @@ export class HoltStateStore {
     this.cards = new SqliteTaskCardStore(db);
     this.mailbox = new SqliteMailboxStore(db);
     this.ingressInbox = new SqliteIngressInboxStore(db);
+    this.triggers = new SqliteTriggerStore(db, this.ingressInbox);
     this.workerCheckpoints = new SqliteWorkerCheckpointStore(db);
     this.cardInbox = new SqliteCardInboxStore(db);
     this.cardRouting = new SqliteCardRoutingStore(db);
