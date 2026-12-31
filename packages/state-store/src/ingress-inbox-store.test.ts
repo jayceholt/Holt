@@ -268,7 +268,7 @@ storeTest("corrupt pending and processing rows fail closed across claim, finish,
   assert.equal(db.prepare("SELECT status FROM ingress_inbox WHERE inbox_seq = 1").get()?.status, "processing");
 });
 
-storeTest("Web-only recovery and claims preserve foreign processing rows and lane heads", ({ ingressInbox: q }) => {
+storeTest("Web-only recovery and claims respect processing locks but skip foreign pending lane heads", ({ ingressInbox: q }) => {
   for (const category of ["command", "scheduled_wake", "prompt"] as const) {
     q.enqueue({ ...event(category, category), category, payload: { source: category === "prompt" ? "feishu_prompt" : category } });
     assert.equal(q.claimNext({ nowMs: 11 })?.sourceEventId, category);
@@ -281,6 +281,8 @@ storeTest("Web-only recovery and claims preserve foreign processing rows and lan
   assert.equal(q.claimNext({ webOnly: true, nowMs: 14 })?.sourceEventId, "web");
   assert.equal(q.claimNext({ webOnly: true, nowMs: 14 }), undefined);
   assert.deepEqual(q.recoverProcessing(15), { requeued: 4, failed: 0 });
+  assert.equal(q.claimNext({ webOnly: true, nowMs: 16 })?.sourceEventId, "behind");
+  assert.equal(q.getBySourceEventId("command")?.status, "pending");
   assert.equal(q.claimNext({ webOnly: true, nowMs: 16 })?.sourceEventId, "web");
   assert.equal(q.claimNext({ webOnly: true, nowMs: 16 }), undefined);
 });
