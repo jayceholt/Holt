@@ -11,3 +11,4 @@ export {
   type HandoffFaultStage, type SqliteIngressCardHandoffOptions,
 } from "./ingress-card-handoff.js";
 export * from "./card-routing-store.js";
+export * from "./card-routing-tx-bridge.js";

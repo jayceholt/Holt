@@ -1,3 +1,4 @@
+import { unwrapBridgeForScope } from "./card-routing-tx-bridge.js";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
@@ -432,6 +433,13 @@ export class SqliteRoutingCommitter implements RoutingCommitPort {
           category, payload: Object.freeze(payload as Record<string, unknown>),
         });
         const routing = this.routing;
+        const scopedCards = unwrapBridgeForScope(cards, validatedScope);
+        const scopedInbox = unwrapBridgeForScope(cardInbox, validatedScope);
+        const expectedScopeKey = makeScopeKey(validatedScope);
+        const enforceTxScope = (s: RoutingScope) => {
+          if (makeScopeKey(s) !== expectedScopeKey) throw new RangeError("Cross-scope catalog access denied");
+          return validatedScope;
+        };
         const tx: RoutingTx = {
           scope: validatedScope,
           anchors: {
@@ -452,20 +460,27 @@ export class SqliteRoutingCommitter implements RoutingCommitPort {
             expireBatch: (...args) => guarded(() => routing.expireBatch(...args)),
           },
           cards: {
-            create: (...args) => guarded(() => cards.create(...args)),
-            reopen: (...args) => guarded(() => cards.reopen(...args)),
-            apply: (...args) => guarded(() => cards.apply(...args)),
+            create: (cardId, draft, kind, operationSeq) =>
+              guarded(() => scopedCards.create(cardId, draft, kind, operationSeq)),
+            reopen: (target, operationSeq) =>
+              guarded(() => scopedCards.reopen(target, operationSeq)),
+            apply: (command, operationSeq) =>
+              guarded(() => scopedCards.apply(command, operationSeq)),
           },
           cardInbox: {
-            append: (...args) => guarded(() => cardInbox.append(...args)),
-            withdrawQueued: (...args) => guarded(() => cardInbox.withdrawQueued(...args)),
-            rerouteQueued: (...args) => guarded(() => cardInbox.rerouteQueued(...args)),
-            moveQueuedForMerge: (...args) => guarded(() => cardInbox.moveQueuedForMerge(...args)),
+            append: (target, input) =>
+              guarded(() => scopedInbox.append(target, input)),
+            withdrawQueued: command =>
+              guarded(() => scopedInbox.withdrawQueued(command)),
+            rerouteQueued: command =>
+              guarded(() => scopedInbox.rerouteQueued(command)),
+            moveQueuedForMerge: (source, target) =>
+              guarded(() => scopedInbox.moveQueuedForMerge(source, target)),
           },
           catalog: {
-            getVisible: (...args) => guarded(() => catalog.getVisible(...args)),
-            listActive: (...args) => guarded(() => catalog.listActive(...args)),
-            listRecentHistory: (...args) => guarded(() => catalog.listRecentHistory(...args)),
+            getVisible: (s, id) => guarded(() => catalog.getVisible(enforceTxScope(s), id)),
+            listActive: s => guarded(() => catalog.listActive(enforceTxScope(s))),
+            listRecentHistory: (s, sinceMs) => guarded(() => catalog.listRecentHistory(enforceTxScope(s), sinceMs)),
           },
           getOriginalInbox: id => guarded(() => this.ingress.getBySeq(id)),
           withSavepoint: fn => savepoint(db, fn, txState),

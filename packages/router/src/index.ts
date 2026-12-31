@@ -15,3 +15,5 @@ export * from "./card-intent.js";
 export * from "./card-dedup.js";
 export * from "./card-prompt-handler.js";
 export * from "./command-category-handler.js";
+export * from "./scheduled-wake-handler.js";
+export * from "./ingress-consumer.js";

@@ -363,3 +363,27 @@ export function validateRoutingOutcome(input: unknown): ValidationResult<Routing
   }
   return failure("Invalid routing outcome fields");
 }
+
+export type WakePolicy =
+  | { readonly mode: "report"; readonly scope: RoutingScope }
+  | { readonly mode: "inspection"; readonly scope: RoutingScope; readonly suppressActiveDuplicate: boolean };
+
+export interface WakePolicyPort {
+  getEnabledPolicy(triggerId: string): WakePolicy | undefined;
+}
+
+export function validateWakePolicy(input: unknown): ValidationResult<WakePolicy> {
+  const data = fields(input);
+  if (!data) return failure("Invalid wake policy");
+  const scope = validateRoutingScope(data.scope);
+  if (!scope.ok) return failure("Invalid wake scope");
+  const { mode, suppressActiveDuplicate } = data;
+  if (mode === "report" && only(data, "mode", "scope")) {
+    return success<WakePolicy>({ mode, scope: scope.value });
+  }
+  if (mode === "inspection" && only(data, "mode", "scope", "suppressActiveDuplicate") &&
+      typeof suppressActiveDuplicate === "boolean") {
+    return success<WakePolicy>({ mode, scope: scope.value, suppressActiveDuplicate });
+  }
+  return failure("Invalid wake policy");
+}
