@@ -393,7 +393,8 @@ export class SqliteRoutingCommitter implements RoutingCommitPort {
   }
 
   commit(claim: Pick<IngressClaim, "inboxSeq" | "sourceEventId" | "attempts">, scope: RoutingScope,
-    apply: PreparedRoute, nowMs: number): RoutingCommitResult {
+    apply: PreparedRoute, nowMs: number,
+    recordInTx?: (outcome: RoutingOutcome) => void): RoutingCommitResult {
     const inboxSeq = seq(claim.inboxSeq);
     const sourceEventId = text(claim.sourceEventId);
     const attempts = integer(claim.attempts, 1);
@@ -491,6 +492,7 @@ export class SqliteRoutingCommitter implements RoutingCommitPort {
         faultInjector?.("before_receipt");
         assertActive(db, txState);
         const event = insertEvent(db, inboxSeq, makeScopeKey(validatedScope), "result", outcome, nowMs);
+        if (recordInTx) immediate(recordInTx(outcome));
         return { outcome, event };
       });
     } catch (error) {

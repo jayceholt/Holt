@@ -46,7 +46,7 @@ test("populated v6 upgrades additively and repeated v7 init preserves history", 
   const before = snapshot();
   initDataDir(root);
   const migrations = db.prepare("SELECT * FROM schema_migrations ORDER BY version").all();
-  assert.equal(migrations.length, 7);
+  assert.equal(migrations.length, 8);
   assert.equal(migrations[6]?.name, "worker_runtime_v1");
   db.exec(`INSERT INTO worker_runs(attempt_id,run_epoch,gate_fence,created_at,updated_at)
     VALUES ('${attempt}',1,'${randomUUID()}',1,1)`);

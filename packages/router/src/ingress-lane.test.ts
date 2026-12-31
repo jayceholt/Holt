@@ -5,14 +5,14 @@ import { deriveIngressRoutingMeta, encodeLaneSegment, snapshotIngressMessage } f
 
 const invalid = { code: "INVALID_MESSAGE" };
 const base = { correlationId: "id", receivedAt: 0 };
-function prompt(channel = "web", key = "k", anchor: object = {}) {
+function prompt(channel = "web_client", key = "k", anchor: object = {}) {
   return {
     ...base, category: "prompt", source: "web_prompt",
     envelope: { channel, conversationKey: key, messageId: key, anchor },
   };
 }
 function command(command: object) {
-  return { ...base, category: "command", source: "command", channel: "web", conversationKey: "k", command };
+  return { ...base, category: "command", source: "command", channel: "web_client", conversationKey: "k", command };
 }
 function route(value: unknown) {
   return deriveIngressRoutingMeta(value as UnifiedIngressMessage);
@@ -31,12 +31,12 @@ test("segments preserve whitespace and encoded delimiters without collisions", (
 });
 
 test("prompt anchors select cards only for valid explicit task IDs", () => {
-  const meta = route(prompt("web", "k", { explicitTaskId: "t" }));
+  const meta = route(prompt("web_client", "k", { explicitTaskId: "t" }));
   assert.ok(Object.isFrozen(meta));
-  assert.deepEqual(meta, { sourceEventId: "prompt:web:k", laneKey: "card:t", priority: "fast" });
+  assert.deepEqual(meta, { sourceEventId: "prompt:web_client:k", laneKey: "card:t", priority: "fast" });
   for (const explicitTaskId of [undefined, 42, "../t", ""]) {
-    assert.deepEqual(route(prompt("web", "k", { explicitTaskId })), {
-      sourceEventId: "prompt:web:k", laneKey: "session:web:k", priority: "normal",
+    assert.deepEqual(route(prompt("web_client", "k", { explicitTaskId })), {
+      sourceEventId: "prompt:web_client:k", laneKey: "session:web_client:k", priority: "normal",
     });
   }
 });
@@ -45,12 +45,12 @@ test("commands require correct scope and always use fast capacity", () => {
   for (const op of ["steer", "stop", "archive", "reassign"]) {
     assert.throws(() => route(command({ op })), invalid);
     assert.deepEqual(route(command({ op, taskId: "t" })), {
-      sourceEventId: "command:web:id", laneKey: "card:t", priority: "fast",
+      sourceEventId: "command:web_client:id", laneKey: "card:t", priority: "fast",
     });
   }
   for (const op of ["status", "new_session"]) {
     assert.deepEqual(route(command({ op })), {
-      sourceEventId: "command:web:id", laneKey: "session:web:k", priority: "fast",
+      sourceEventId: "command:web_client:id", laneKey: "session:web_client:k", priority: "fast",
     });
     for (const taskId of ["", null, 1, "bad/id"]) {
       assert.throws(() => route(command({ op, taskId })), invalid);
@@ -149,7 +149,7 @@ test("all card commands use the source or selected card, never the target", () =
   ];
   for (const raw of commands) {
     assert.deepEqual(route(command(raw)), {
-      sourceEventId: "command:web:id", laneKey: "card:c", priority: "fast",
+      sourceEventId: "command:web_client:id", laneKey: "card:c", priority: "fast",
     });
     assert.throws(() => route(command({ ...raw, extra: true })), invalid);
   }
@@ -170,4 +170,15 @@ test("snapshot and routing do not invoke card or command traps", () => {
     assert.throws(() => snapshotIngressMessage(raw), invalid);
   }
   assert.equal(calls, 0);
+});
+
+test("explicitCardId and its alias share a fast lane and reject ambiguous replay", () => {
+  for (const anchor of [{ explicitCardId: "a" }, { explicitCardId: "a", cardId: "a" }, { cardId: "a" }]) {
+    assert.deepEqual(route(prompt("web_client", "m", anchor)),
+      { laneKey: "card:a", priority: "fast", sourceEventId: "prompt:web_client:m" });
+  }
+  for (const other of [{ cardId: "b" }, { explicitTaskId: "a" }, { explicitBroadcast: { taskIds: ["a", "b"] } },
+    { explicitCardId: null }, { explicitCardId: "CON" }, { explicitCardId: "a." }, { explicitCardId: "a/b" }]) {
+    assert.throws(() => route(snapshotIngressMessage(prompt("web_client", "m", { explicitCardId: "a", ...other }))), invalid);
+  }
 });

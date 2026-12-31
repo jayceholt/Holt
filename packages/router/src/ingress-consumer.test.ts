@@ -188,3 +188,92 @@ test("unsettled wake hints leave receipt delivery and the lane free", { timeout:
     await consumer.stop();
   }
 });
+
+test("foreground completion records new cards, quick replies and choices alongside routing receipts", async t => {
+  const f = fixture(t);
+  const reader = f.connect();
+  const events: string[] = [], results: string[] = [];
+  const turns: string[] = [];
+  let spawn = true;
+  const consumer = f.consumer({
+    completion: f.store.ingressCompletion,
+    eventSink: { publish(event) { events.push(event.type);
+      if ("turnId" in event.data) turns.push(event.data.turnId);
+      throw new Error("offline"); } },
+    onCommitted(record) {
+      results.push(reader.store.controlResults.getByInboxSeq(record.inboxSeq)?.result.kind ?? "missing");
+    },
+    onReceipt() {},
+  }, async () => spawn ? { kind: "spawn_card", draft: { title: "Retries", brief: "Retry network" } }
+    : { kind: "quick_chat", reply: "ok" });
+  await consumer.start();
+  const created = await consumer.enqueue(prompt("spawn", "Please retry the network request"));
+  await consumer.drain();
+  const posted = reader.store.controlResults.getByInboxSeq(created.inboxSeq)?.result;
+  assert.ok(posted?.kind === "posted" && posted.createdCard);
+  spawn = false;
+  const quick = await consumer.enqueue(prompt("quick", "hello"));
+  await consumer.drain();
+  f.seed();
+  f.seed("b", "T-43");
+  const choice = await consumer.enqueue(prompt("choose", "fix retry.ts"));
+  await consumer.drain();
+  assert.equal(reader.cardRouting.get(choice.inboxSeq)?.state, "open");
+  assert.deepEqual(results, ["posted", "quick", "choose"]);
+  assert.deepEqual(turns, [created, quick, quick, choice, choice].map(row => "ing:" + row.inboxSeq));
+  assert.deepEqual(events, ["route.receipt", "route.receipt", "chat.settled", "route.receipt", "route.disambiguate"]);
+  assert.deepEqual(reader.cardRouting.listUndelivered(), []);
+});
+
+test("legacy pre-commit exception fails only its own claim", async t => {
+  const f = fixture(t);
+  f.seed();
+  const failure = new Error("before receipt");
+  let inject = true;
+  const consumer = f.consumer({ routingCommit: new SqliteRoutingCommitter({ ...f.ports,
+    faultInjector(stage) {
+      if (inject && stage === "before_receipt") {
+        inject = false;
+        throw failure;
+      }
+    },
+  }) });
+  await consumer.start();
+  const first = await consumer.enqueue(prompt("first", "go", { cardId: "a" }));
+  const second = await consumer.enqueue(prompt("second", "go", { cardId: "a" }));
+  await consumer.drain();
+  assert.deepEqual(f.errors, [failure]);
+  assert.equal(f.ingressInbox.getBySeq(first.inboxSeq)?.status, "failed");
+  assert.equal(f.ingressInbox.getBySeq(second.inboxSeq)?.status, "done");
+  assert.equal(consumer.getState(), "running");
+});
+
+for (const fail of [false, true]) test("shutdown discards unreclaimed consumer work, failure=" + fail, async t => {
+  const f = fixture(t);
+  const entered = gate(), resume = gate();
+  const observed: string[] = [];
+  const consumer = f.consumer({
+    completion: f.store.ingressCompletion,
+    onCommitted() { observed.push("committed"); },
+    onReceipt() { observed.push("receipt"); },
+    eventSink: { publish(event) { observed.push(event.type); } },
+  }, async () => {
+    entered.release();
+    await resume.ready;
+    if (fail) throw new Error("late failure");
+    return { kind: "quick_chat", reply: "late" };
+  });
+  await consumer.start();
+  const { inboxSeq } = await consumer.enqueue(prompt("cancel", "hello"));
+  await entered.ready;
+  const before = f.ingressInbox.getBySeq(inboxSeq);
+  const stopping = consumer.stop();
+  resume.release();
+  await stopping;
+  assert.equal(before?.status, "processing");
+  assert.deepEqual(f.ingressInbox.getBySeq(inboxSeq), before);
+  assert.equal(f.store.controlResults.getByInboxSeq(inboxSeq), undefined);
+  assert.deepEqual(f.cardRouting.listUndelivered(), []);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(observed, []);
+});

@@ -1,3 +1,5 @@
+import { claimContext, type IngressClaimContext, type IngressCompletionPort, type CommittedBatch } from "./ingress-completion.js";
+import type { ControlEventSink } from "@holt/contracts";
 import { hasCardDeliveryPlanKind, isCardDeliveryPlanOutcome } from "./card-delivery-plan.js";
 import type { CardDeliveryPlanOutcome, CardPostedOutcome } from "./ports.js";
 import { validateCardDeliveryPlan, type IngressCardHandoffPort } from "@holt/contracts";
@@ -36,9 +38,12 @@ export interface IngressEnqueueReceipt {
 }
 
 export interface IngressInboxDispatcherOptions<TResult = unknown> {
+  readonly completion?: IngressCompletionPort<TResult>;
+  readonly onCommitted?: (record: IngressInboxRecord, batch: CommittedBatch) => void | Promise<void>;
+  readonly eventSink?: ControlEventSink;
   readonly cardHandoff?: IngressCardHandoffPort;
   readonly store: IngressInboxStore;
-  readonly dispatch: (message: UnifiedIngressMessage, record: IngressInboxRecord) => Promise<TResult>;
+  readonly dispatch: (message: UnifiedIngressMessage, record: IngressInboxRecord, context: IngressClaimContext) => Promise<TResult>;
   readonly now?: () => number;
   readonly maxFastConcurrency?: number;
   readonly maxNormalConcurrency?: number;
@@ -50,6 +55,7 @@ export interface IngressInboxDispatcherOptions<TResult = unknown> {
    * disable startup recovery via `recoverOnStart: false`.
    */
   readonly recoveryOlderThanMs?: number;
+  readonly webOnly?: boolean;
   readonly recoverOnStart?: boolean;
   readonly externalPollIntervalMs?: number;
   readonly onProcessed?: (record: IngressInboxRecord, result: ProcessedResult<TResult>) => void | Promise<void>;
@@ -132,17 +138,17 @@ function safeCode(error: unknown) {
   return "HANDLER_EXECUTION_FAILED";
 }
 
+function notifyObserver(callback: () => void | Promise<void>) {
+  try {
+    const result = callback();
+    if (result) void Promise.resolve(result).catch(() => {});
+  } catch {
+    // Observer failures cannot retry a committed claim or block shutdown.
+  }
+}
+
 function fireDetachedObserver(callback: () => void | Promise<void>) {
-  queueMicrotask(() => {
-    try {
-      const res = callback();
-      if (res && typeof (res as Promise<void>).then === "function") {
-        void Promise.resolve(res).catch(() => {});
-      }
-    } catch {
-      // Observers cannot change the outcome of an already settled claim or deadlock lifecycle.
-    }
-  });
+  queueMicrotask(() => notifyObserver(callback));
 }
 
 type PostSettlementEvent<TResult> =
@@ -150,7 +156,12 @@ type PostSettlementEvent<TResult> =
   | { readonly kind: "error"; readonly record: IngressInboxRecord; readonly code: string; readonly cause: unknown };
 
 export class IngressInboxDispatcher<TResult = unknown> {
+  private readonly controllers = new Map<number, AbortController>();
+  private readonly completion?: IngressCompletionPort<TResult>;
+  private readonly onCommitted?: IngressInboxDispatcherOptions<TResult>["onCommitted"];
+  private readonly eventSink?: ControlEventSink;
   private readonly cardHandoff: IngressCardHandoffPort | undefined;
+  private readonly filter: { webOnly?: boolean };
   private readonly store: IngressInboxStore;
   private readonly dispatch: IngressInboxDispatcherOptions<TResult>["dispatch"];
   private readonly onProcessed: IngressInboxDispatcherOptions<TResult>["onProcessed"];
@@ -185,8 +196,15 @@ export class IngressInboxDispatcher<TResult = unknown> {
       if (field.present && field.accessor) badConfig();
       return (field.present ? field.value : undefined) as IngressInboxDispatcherOptions<TResult>[K];
     }
+    const completion = option("completion");
+    if (completion !== undefined) this.completion = validateStore(completion, ["commitProcessed", "commitFailed"]);
+    const observer = option("onCommitted");
+    if (observer !== undefined) this.onCommitted = callable(observer);
+    const sink = option("eventSink");
+    if (sink !== undefined) this.eventSink = validateStore(sink, ["publish"]);
     const handoff = option("cardHandoff");
     if (handoff !== undefined) this.cardHandoff = validateStore(handoff, ["commit"]);
+    this.filter = option("webOnly") === true ? { webOnly: true } : {};
     this.store = validateStore(option("store"));
     this.dispatch = callable(option("dispatch"));
     const now = option("now");
@@ -246,7 +264,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
     });
     try {
       const recovered = this.recoverOnStart
-        ? this.store.recoverProcessing(this.readClock(), {
+        ? this.store.recoverProcessing(this.readClock(), { ...this.filter,
             olderThanMs: this.recoveryOlderThanMs, maxAttempts: this.maxAttempts,
           })
         : { requeued: 0, failed: 0 };
@@ -335,7 +353,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
           : this.inFlightNormal < this.maxNormalConcurrency)) {
           const nowMs = this.readClock();
           if (this.state !== "running") break;
-          const record = this.store.claimNext({ priority, excludeLanes: [...this.activeLanes], nowMs });
+          const record = this.store.claimNext({ ...this.filter, priority, excludeLanes: [...this.activeLanes], nowMs });
           if (!record) {
             sawEmptyClaim = true;
             break;
@@ -356,6 +374,8 @@ export class IngressInboxDispatcher<TResult = unknown> {
           const claimedPriority = record.priority;
           const frozenRecord: IngressInboxRecord = Object.freeze({ ...record });
 
+          const controller = new AbortController();
+          this.controllers.set(claimedSeq, controller);
           this.activeLanes.add(claimedLane);
           if (priority === "fast") this.inFlightFast++;
           else this.inFlightNormal++;
@@ -370,6 +390,8 @@ export class IngressInboxDispatcher<TResult = unknown> {
             })
             .catch(cause => this.fault(cause))
             .finally(() => {
+              this.controllers.delete(claimedSeq);
+              if (!observerEvent) controller.abort();
               this.activeLanes.delete(claimedLane);
               if (priority === "fast") this.inFlightFast--;
               else this.inFlightNormal--;
@@ -395,7 +417,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
           this.inFlightNormal < this.maxNormalConcurrency;
         if ((hitPoolBudget || this.microtaskStreak >= MICROTASK_YIELD_THRESHOLD) && hasOpenSlot) {
           this.scheduleYieldedPump();
-        } else if (sawEmptyClaim && hasOpenSlot && this.store.listPending(1).length > 0) {
+        } else if (sawEmptyClaim && hasOpenSlot && this.store.listPending(1, this.filter).length > 0) {
           // Another process/worker (or another active lane) blocks pending work while capacity exists; poll until unblocked.
           this.scheduleExternalPoll();
         } else if (totalClaimed === 0 && this.inFlightFast === 0 && this.inFlightNormal === 0) {
@@ -442,16 +464,26 @@ export class IngressInboxDispatcher<TResult = unknown> {
 
     let result: TResult;
     try {
-      result = await this.dispatch(replayed, callbackRecord);
+      result = await this.dispatch(replayed, callbackRecord, claimContext(record, this.controllers.get(inboxSeq)!.signal));
     } catch (cause) {
       return this.settleFailed(callbackRecord, inboxSeq, attempts, safeCode(cause), cause);
     }
 
+    if (this.controllers.get(inboxSeq)!.signal.aborted) return undefined;
     if (types.isProxy(result)) {
       return this.settleFailed(
         callbackRecord, inboxSeq, attempts, "HANDLER_EXECUTION_FAILED",
         new TypeError("Proxy dispatch result is not allowed"),
       );
+    }
+
+    if (this.completion) {
+      const outcome = result && typeof result === "object" && Object.getOwnPropertyDescriptor(result, "kind")?.value === "failed"
+        ? this.completion.commitFailed(callbackRecord, result)
+        : this.completion.commitProcessed(callbackRecord, result);
+      if (outcome.status === "stale_claim") return undefined;
+      this.publish(callbackRecord, outcome.batch);
+      return { kind: "processed", record: callbackRecord, result: result as ProcessedResult<TResult> };
     }
 
     if (hasCardDeliveryPlanKind(result)) {
@@ -493,6 +525,14 @@ export class IngressInboxDispatcher<TResult = unknown> {
     return settled ? { kind: "processed", record: callbackRecord, result: result as ProcessedResult<TResult> } : undefined;
   }
 
+  private publish(record: IngressInboxRecord, batch: CommittedBatch) {
+    // Preserve commit observer order without yielding between COMMIT and publication.
+    if (this.onCommitted) notifyObserver(() => this.onCommitted!(record, batch));
+    if (this.eventSink) {
+      for (const event of batch.events) notifyObserver(() => this.eventSink!.publish(event));
+    }
+  }
+
   private settleFailed(
     record: IngressInboxRecord,
     inboxSeq: number,
@@ -500,6 +540,13 @@ export class IngressInboxDispatcher<TResult = unknown> {
     code: string,
     cause: unknown,
   ): PostSettlementEvent<TResult> | undefined {
+    if (this.controllers.get(inboxSeq)!.signal.aborted) return undefined;
+    if (this.completion) {
+      const outcome = this.completion.commitFailed(record, cause);
+      if (outcome.status === "stale_claim") return undefined;
+      this.publish(record, outcome.batch);
+      return { kind: "error", record, code, cause };
+    }
     let settled: boolean;
     try {
       settled = this.store.markFailed(inboxSeq, attempts, code, this.readClock());
@@ -512,6 +559,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
 
   private fault(cause: unknown) {
     this.state = "faulted";
+    for (const controller of this.controllers.values()) controller.abort();
     this.clearTimers();
     this.rejectWaiters(cause);
   }
@@ -535,7 +583,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
         this.inFlightNormal || this.pumping || this.pumpScheduled || this.yieldTimer !== undefined) return;
     const generation = this.enqueueGen;
     try {
-      if (this.store.listPending(1).length || generation !== this.enqueueGen) {
+      if (this.store.listPending(1, this.filter).length || generation !== this.enqueueGen) {
         this.scheduleExternalPoll();
         return;
       }
@@ -555,6 +603,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
       return this.stopPromise = Promise.resolve();
     }
     if (this.state !== "faulted") this.state = "stopping";
+    for (const controller of this.controllers.values()) controller.abort();
     this.clearTimers();
     this.rejectWaiters(closed("Ingress inbox dispatcher stopped"));
     this.stopPromise = Promise.resolve().then(async () => {

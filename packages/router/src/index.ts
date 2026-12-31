@@ -18,3 +18,6 @@ export * from "./command-category-handler.js";
 export * from "./scheduled-wake-handler.js";
 export * from "./ingress-consumer.js";
 export { CardSteerAdapter } from "./card-steer-adapter.js";
+export * from "./ingress-completion.js";
+export * from "./foreground-decision.js";
+export * from "./foreground-handler.js";

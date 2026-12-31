@@ -15,6 +15,7 @@ export interface RawIngressPacket<TSource extends IngressSource = IngressSource,
 
 export interface WebPromptPayload extends Pick<RouteAnchor, "clientSessionId" | "explicitEngine"> {
   cardId?: CardId;
+  explicitCardId?: CardId;
   messageId: string;
   text: string;
   senderId?: string;

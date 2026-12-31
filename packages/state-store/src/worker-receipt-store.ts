@@ -133,7 +133,7 @@ function requireChange(changes: number | bigint) {
 
 export class SqliteWorkerReceiptStore {
   private readonly runs: SqliteWorkerRunStore;
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: DatabaseSync, private readonly options: { settledOnly?: boolean } = {}) {
     this.runs = new SqliteWorkerRunStore(db);
   }
 
@@ -345,7 +345,12 @@ export class SqliteWorkerReceiptStore {
   }
 
   ackReceipt(input: AckWorkerReceiptInput): AckWorkerReceiptResult {
-    return inImmediateTx<AckWorkerReceiptResult>(this.db, () => {
+    return inImmediateTx(this.db, () => this.ackReceiptInTx(input));
+  }
+
+  ackReceiptInTx(input: AckWorkerReceiptInput): AckWorkerReceiptResult {
+    if (!this.db.isTransaction) throw new Error("Expected receipt transaction");
+    {
       const { eventId, authorizedSessionId, actorId = authorizedSessionId } = input;
       const now = sample(input.now);
       sqliteText(eventId);
@@ -377,7 +382,7 @@ export class SqliteWorkerReceiptStore {
         RETURNING event_id`).get(eventId, eventId, actorId, now);
       if (!consumed) throw new WorkerReceiptSettlementError("Mailbox ACK failed");
       return { kind: "acked" };
-    });
+    }
   }
 
   readReceipt(eventId: string) {
@@ -403,7 +408,8 @@ export class SqliteWorkerReceiptStore {
         WHERE m.event_id=r.event_id AND m.direction='inbound' AND m.consumed=0
         AND (:session IS NULL OR l.session_id=:session))`;
     return this.db.prepare(`SELECT r.created_at createdAt,r.event_id eventId FROM worker_receipts r
-      WHERE (${where}) AND (r.created_at,r.event_id)>(:time,:id)
+      WHERE (${where}) ${this.options.settledOnly && stage !== "received" ? "AND r.outcome='settled'" : ""}
+      AND (r.created_at,r.event_id)>(:time,:id)
       ORDER BY r.created_at,r.event_id LIMIT :limit`).all({
         ...(stage === "deliver" ? { session: sessionId ?? null } : { now: sample(now) }),
         time: nonNegInt(after.createdAt), id: sqliteText(after.eventId), limit: pageSize(limit),

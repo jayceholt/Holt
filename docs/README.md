@@ -12,6 +12,7 @@
 | [40-46-pr40-pr46-m3-task-coordinator-attempt.md](./40-46-pr40-pr46-m3-task-coordinator-attempt.md) | PR `#40`–`#46` | `@holt/contracts` / `@holt/bootstrap` / `@holt/state-store` / `@holt/router` / `@holt/task-coordinator` | **M3 TaskCoordinator & Attempt 调度器**：TaskCard/Attempt/RunEpoch 三层解耦、Schema v5 六表伴生设计与防篡改触发器、原子命令与 supersede、多节点并发槽位 CAS 与老化队列、零 shell Git Worktree 与节点本地所有权围栏、审批热/冷双路径与 16 步崩溃恢复闭环 |
 | [47-53-pr47-pr53-m4-approval-gate.md](./47-53-pr47-pr53-m4-approval-gate.md) | PR `#47`–`#53` | `@holt/contracts` / `@holt/bootstrap` / `@holt/state-store` / `@holt/approval-gate` / `@holt/task-coordinator` | **M4 ApprovalGateManager 审批闸门与安全执行围栏**：SecretGuard 优先 Pre-Tool 门禁与防污染提案哈希、SQLite Schema v6 `approval_requests`（`STRICT, WITHOUT ROWID`）与不可逆触发器、决议与执行认领两道独立 CAS、60s 热宽限/冷恢复协调器桥接、单 Timer 默认 `unref()` 超时泵、确定性游标分页崩溃恢复与 `INV-01..INV-15` 全量证明 |
 | [54-60-pr54-pr60-m5-engine-gateway-mailbox-relay.md](./54-60-pr54-pr60-m5-engine-gateway-mailbox-relay.md) | PR `#54`–`#60`（#60 预计） | `@holt/engine-gateway` / `@holt/mailbox-relay` | **M5 Worker 执行与回执中继**，三种引擎适配、Schema v7、围栏结算、产物验证、人工 ACK 与统一恢复 |
+| [61-71-pr61-pr71-m6-control-plane-events-foreground-llm.md](./61-71-pr61-pr71-m6-control-plane-events-foreground-llm.md) | PR `#61`–`#71` | `@holt/control-plane` / `@holt/router` / `@holt/web-mvp` | **M6 控制面、事件流与前台 LLM**，SQLite v8、HTTP V1 幂等命令、Workspace 快照、SSE 重放、前台路由与崩溃恢复 |
 
 ## 包内快速入口（Diátaxis Compass）
 
@@ -21,6 +22,7 @@
 - [`packages/approval-gate/README.md`](../packages/approval-gate/README.md) — `@holt/approval-gate` 30 秒快速上手与文档导航
 - [`packages/engine-gateway/README.md`](../packages/engine-gateway/README.md) — `@holt/engine-gateway` 30 秒快速上手与文档导航
 - [`packages/mailbox-relay/README.md`](../packages/mailbox-relay/README.md) — `@holt/mailbox-relay` 30 秒快速上手与文档导航
+- [`packages/control-plane/README.md`](../packages/control-plane/README.md) — `@holt/control-plane` 30 秒快速上手与文档导航
 
 ## 全局架构蓝图（静态说明）
 

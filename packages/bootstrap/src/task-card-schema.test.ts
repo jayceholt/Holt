@@ -48,7 +48,7 @@ test("fresh v3 tables are strict and migrations are idempotent", t => {
   const rows = migrations.all();
   assert.deepEqual(rows.map(r => [r.version, r.name]), [
     [1, "phase0_initial_schema"], [2, "ingress_inbox_schema"], [3, "task_card_inbox_schema"],
-    [4, "card_routing_schema"], [5, "task_coordinator_schema"], [6, "approval_gate_v1"], [7, "worker_runtime_v1"],
+    [4, "card_routing_schema"], [5, "task_coordinator_schema"], [6, "approval_gate_v1"], [7, "worker_runtime_v1"], [8, "control_plane_v1"],
   ]);
   assert.equal(db.prepare(`SELECT count(*) AS n FROM pragma_table_list
     WHERE name IN ('task_cards','task_attempts','card_inbox') AND strict=1`).get()?.n, 3);
@@ -192,4 +192,19 @@ test("incompatible pre-existing index rolls back v3 migration", t => {
   assert.throws(() => initDataDir(root), /idx_attempt_current/);
   assert.equal(db.prepare("SELECT 1 FROM schema_migrations WHERE version=3").get(), undefined);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='idx_attempt_history'").get(), undefined);
+});
+
+test("existing v8 inbox rows invalidate old tokens once and retain revisions on reinit", t => {
+  const { db, root } = fixture(t);
+  cards(db);
+  db.exec(`DROP TRIGGER advance_message_revision;
+    ALTER TABLE card_inbox DROP COLUMN message_revision;
+    INSERT INTO card_inbox(ingress_seq,card_id,mode,guidance,created_at,updated_at)
+      VALUES (1,'a','direct','original',1,1)`);
+  initDataDir(root);
+  const revision = () => db.prepare("SELECT message_revision FROM card_inbox").get()?.message_revision;
+  assert.equal(revision(), 2);
+  db.exec("UPDATE card_inbox SET status='withdrawn', withdraw_reason='user'");
+  initDataDir(root);
+  assert.equal(revision(), 3);
 });

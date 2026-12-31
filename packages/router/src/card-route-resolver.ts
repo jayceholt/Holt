@@ -138,13 +138,15 @@ export class DefaultCardRouteResolver implements CardRouteResolver {
     const message = snapshot(envelope, "envelope");
     const anchor = snapshot(message.anchor, "anchor");
     const attachments = readAttachments(message.attachments);
-    const { cardId, explicitTaskId, explicitBroadcast } = anchor;
+    const { cardId: legacy, explicitCardId: explicit, explicitTaskId, explicitBroadcast } = anchor;
+    if (legacy !== undefined && explicit !== undefined && legacy !== explicit) return unavailable("invalid_target");
+    const cardId = explicit === undefined ? legacy : explicit;
     if (cardId !== undefined) {
       if (explicitTaskId !== undefined || explicitBroadcast !== undefined) return unavailable("invalid_target");
       return this.explicit(scope, cardId);
     }
     if (explicitTaskId !== undefined) {
-      if (!isValidSegmentId(explicitTaskId)) return unavailable("invalid_target");
+      if (explicitBroadcast !== undefined || typeof explicitTaskId !== "string" || !isValidSegmentId(explicitTaskId)) return unavailable("invalid_target");
       const mapped = this.resolveCardId?.(scope, explicitTaskId);
       return mapped === undefined ? unavailable("legacy_task_unmapped") : this.explicit(scope, mapped);
     }

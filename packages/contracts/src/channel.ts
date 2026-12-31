@@ -15,6 +15,7 @@ export interface ExplicitBroadcastAnchor {
 /** Channel-carried hints used to anchor an inbound message to a session or task. */
 export interface RouteAnchor {
   cardId?: CardId;
+  explicitCardId?: CardId;
   clientSessionId?: SessionId;
   feishuThreadId?: string;
   replyToMessageId?: string;

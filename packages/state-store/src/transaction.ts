@@ -1,18 +1,30 @@
 import { types } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
 
+export function requireTransaction(db: DatabaseSync): void {
+  if (!db.isTransaction) throw new Error("Expected an active transaction");
+}
+
+export function runSync<T>(fn: () => T, label = "apply"): T {
+  if (typeof fn !== "function" || types.isAsyncFunction(fn)) {
+    throw new TypeError(`${label} requires a synchronous callback`);
+  }
+  const result = fn();
+  if (result !== null && (typeof result === "object" || typeof result === "function") &&
+      typeof (result as { then?: unknown }).then === "function") {
+    if (types.isPromise(result)) void result.catch(() => {});
+    throw new TypeError(`${label} requires a synchronous callback`);
+  }
+  return result;
+}
+
 export function inImmediateTx<T>(db: DatabaseSync, fn: () => T extends PromiseLike<unknown> ? never : T): T {
   if (typeof fn !== "function" || types.isAsyncFunction(fn)) {
     throw new TypeError("inImmediateTx requires a synchronous callback");
   }
   db.exec("BEGIN IMMEDIATE");
   try {
-    const result = fn();
-    if (result !== null && (typeof result === "object" || typeof result === "function") &&
-        typeof (result as { then?: unknown }).then === "function") {
-      if (types.isPromise(result)) void result.catch(() => {});
-      throw new TypeError("inImmediateTx requires a synchronous callback");
-    }
+    const result = runSync(fn, "inImmediateTx");
     db.exec("COMMIT");
     return result;
   } catch (error) {
