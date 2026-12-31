@@ -8,6 +8,7 @@ const expected = {
   'v1.0': [6, 8, 6], 'v2.0': [7, 7, 6], 'v3.0': [9, 5, 6],
   'v4.0': [10, 4, 6], 'v5.0': [11, 3, 6], 'v6.0': [13, 3, 4],
   'v7.0': [15, 1, 4], 'v7.1': [16, 0, 4], 'v8.0': [16, 0, 4],
+  'v9.0': [17, 0, 3],
 };
 const ids = Object.keys(expected);
 const nodeIds = 'contracts store ctx web feishu trigger control ingress orch inbox route cmd card task evt apr mb llm eval gateway'.split(' ').sort();
@@ -107,12 +108,13 @@ export function verifyArchGraph(htmlPath = graph, { mirror } = {}) {
     const source = [...data, resolver[0],
       'JSON.stringify({ versions: VERSIONS.map(v => [v.id, v.isLatestPR ?? false]),',
       'frames: ' + JSON.stringify(indices) + '.map(i => NODES.map(n => {',
-      'const {id, status, tag} = resolveNodeAtVersion(n, i); return {id, status, tag}; })) })',
+      'const {id, status, tag, isNew, isUpdated, subs, meta, role, points, schema} = resolveNodeAtVersion(n, i);',
+      'return {id, status, tag, isNew, isUpdated, subs, meta, role, points, schema}; })) })',
     ].join('\n');
     const { versions, frames } = JSON.parse(runInNewContext(source, Object.create(null), {
       timeout: 1000, contextCodeGeneration: { strings: false, wasm: false },
     }));
-    assert.deepEqual(versions, ids.map(id => [id, id === 'v8.0']), 'Version history or isLatestPR');
+    assert.deepEqual(versions, ids.map(id => [id, id === 'v9.0']), 'Version history or isLatestPR');
     return frames;
   }
   const snapshots = {};
@@ -123,6 +125,8 @@ export function verifyArchGraph(htmlPath = graph, { mirror } = {}) {
     assert.deepEqual(counts, expected[id], id + ' done/designed/planned');
     if (ids.indexOf(id) >= 6) assert.equal(nodes.find(n => n.id === 'llm')?.status,
       id === 'v7.0' ? 'designed' : 'done', id + ' llm');
+    assert.equal(nodes.find(n => n.id === 'trigger')?.status,
+      id === 'v9.0' ? 'done' : 'planned', id + ' trigger');
     snapshots[id] = { counts, nodes };
   }
   for (const a of ids) for (const b of ids) {
@@ -140,5 +144,5 @@ if (import.meta.main) {
     'Usage: node verify-arch-versions.mjs [html] [--mirror path]');
   const { snapshots } = verifyArchGraph(path, { mirror: args[1] });
   for (const [id, { counts }] of Object.entries(snapshots)) console.log(id, counts.join(' / '));
-  console.log('OK: SVG, JS, 9 versions, P-21' + (args.length ? ', mirror SHA-256' : ''));
+  console.log('OK: SVG, JS, 10 versions, P-21' + (args.length ? ', mirror SHA-256' : ''));
 }

@@ -13,6 +13,7 @@
 | [47-53-pr47-pr53-m4-approval-gate.md](./47-53-pr47-pr53-m4-approval-gate.md) | PR `#47`–`#53` | `@holt/contracts` / `@holt/bootstrap` / `@holt/state-store` / `@holt/approval-gate` / `@holt/task-coordinator` | **M4 ApprovalGateManager 审批闸门与安全执行围栏**：SecretGuard 优先 Pre-Tool 门禁与防污染提案哈希、SQLite Schema v6 `approval_requests`（`STRICT, WITHOUT ROWID`）与不可逆触发器、决议与执行认领两道独立 CAS、60s 热宽限/冷恢复协调器桥接、单 Timer 默认 `unref()` 超时泵、确定性游标分页崩溃恢复与 `INV-01..INV-15` 全量证明 |
 | [54-60-pr54-pr60-m5-engine-gateway-mailbox-relay.md](./54-60-pr54-pr60-m5-engine-gateway-mailbox-relay.md) | PR `#54`–`#60`（#60 预计） | `@holt/engine-gateway` / `@holt/mailbox-relay` | **M5 Worker 执行与回执中继**，三种引擎适配、Schema v7、围栏结算、产物验证、人工 ACK 与统一恢复 |
 | [61-71-pr61-pr71-m6-control-plane-events-foreground-llm.md](./61-71-pr61-pr71-m6-control-plane-events-foreground-llm.md) | PR `#61`–`#71` | `@holt/control-plane` / `@holt/router` / `@holt/web-mvp` | **M6 控制面、事件流与前台 LLM**，SQLite v8、HTTP V1 幂等命令、Workspace 快照、SSE 重放、前台路由与崩溃恢复 |
+| [81-89-pr81-pr89-m7-trigger-scheduler.md](./81-89-pr81-pr89-m7-trigger-scheduler.md) | PR `#81`–`#89` | `@holt/trigger-scheduler` / `@holt/state-store` / `@holt/control-plane` | **M7 TriggerScheduler 定时唤醒**，SQLite v9、UTC Cron、脚本门控、租约恢复、七个管理端点与隔离消费 |
 
 ## 包内快速入口（Diátaxis Compass）
 
@@ -23,10 +24,11 @@
 - [`packages/engine-gateway/README.md`](../packages/engine-gateway/README.md) — `@holt/engine-gateway` 30 秒快速上手与文档导航
 - [`packages/mailbox-relay/README.md`](../packages/mailbox-relay/README.md) — `@holt/mailbox-relay` 30 秒快速上手与文档导航
 - [`packages/control-plane/README.md`](../packages/control-plane/README.md) — `@holt/control-plane` 30 秒快速上手与文档导航
+- [`packages/trigger-scheduler/README.md`](../packages/trigger-scheduler/README.md) — `@holt/trigger-scheduler` 30 秒快速上手与文档导航
 
 ## 全局架构蓝图（静态说明）
 
 - [`holt.html`](./holt.html) — Holt 全景架构说明
 - [`holt-mvp.html`](./holt-mvp.html) — Holt MVP 里程碑架构说明
-- [`architecture/Holt-系统迭代总架构图.html`](./architecture/Holt-系统迭代总架构图.html) — Holt 唯一迭代架构母图（`v1.0–v8.0`，仓库单一事实源）
-- [`architecture/verify-arch-versions.mjs`](./architecture/verify-arch-versions.mjs) — 架构图 9 版本历史回溯与 SVG/JS 语法校验脚本
+- [`architecture/Holt-系统迭代总架构图.html`](./architecture/Holt-系统迭代总架构图.html) — Holt 唯一迭代架构母图（`v1.0–v9.0`，仓库单一事实源）
+- [`architecture/verify-arch-versions.mjs`](./architecture/verify-arch-versions.mjs) — 架构图 10 版本历史回溯与 SVG/JS 语法校验脚本
