@@ -68,9 +68,14 @@ export class SqliteIngressCompletionStore implements IngressCompletionPort {
 
   commitProcessed(record: IngressInboxRecord, plan: PreparedRoutePlan): IngressCompletionOutcome {
     const now = this.now();
+    if (plan.kind === "failed") return this.commitFailed(record, plan);
     if (plan.kind !== "posted") return this.finish(record, plan, now);
     let batch: CommittedBatch;
     const committed = this.committer.commit(record, plan.scope, plan.route, now, outcome => {
+      if (outcome.kind === "rejected") {
+        this.db.prepare("UPDATE ingress_inbox SET status='failed',last_error='ROUTE_REJECTED' WHERE inbox_seq=?")
+          .run(record.inboxSeq);
+      }
       batch = this.record(record, this.convert(outcome, plan, record.inboxSeq, now), now);
     });
     if (committed.kind === "lost_claim") return { status: "stale_claim" };
@@ -78,8 +83,18 @@ export class SqliteIngressCompletionStore implements IngressCompletionPort {
   }
 
   commitFailed(record: IngressInboxRecord, _error: unknown): IngressCompletionOutcome {
-    const code = "ROUTING_FAILED";
-    return this.finish(record, { kind: "failed", code, retryable: false }, this.now(), code);
+    let code = "ROUTING_FAILED", retryable = false;
+    try {
+      const failure = _error as Partial<Extract<TurnResult, { kind: "failed" }>>;
+      const candidate = failure?.code;
+      if (failure?.kind === "failed" && typeof candidate === "string" &&
+          ["PROVIDER_TIMEOUT", "PROVIDER_INVALID_OUTPUT", "PROVIDER_STREAM_TRUNCATED", "PROVIDER_CANCELLED",
+            "PROVIDER_UNAVAILABLE", "TARGET_UNAVAILABLE", "ROUTE_REJECTED"].includes(candidate)) {
+        code = candidate;
+        retryable = failure.retryable === true;
+      }
+    } catch { /* Untrusted errors use the generic code. */ }
+    return this.finish(record, { kind: "failed", code, retryable }, this.now(), code);
   }
 
   private finish(record: IngressInboxRecord, result: TurnResult, now: number, error: string | null = null): IngressCompletionOutcome {

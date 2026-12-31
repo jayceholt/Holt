@@ -34,6 +34,7 @@ export interface BufferedRouterOrchestratorOptions<TResult = unknown> extends
   readonly maxNormalConcurrency?: number;
   readonly maxAttempts?: number;
   readonly recoveryOlderThanMs?: number;
+  readonly webOnly?: boolean;
   readonly recoverOnStart?: boolean;
   readonly externalPollIntervalMs?: number;
   readonly onProcessed?: (record: IngressInboxRecord, result: ProcessedResult<TResult>) => void | Promise<void>;
@@ -345,7 +346,7 @@ export class BufferedRouterOrchestrator<TResult = unknown> implements Downstream
       Object.create(null);
     for (const key of [
       "completion", "onCommitted", "eventSink", "cardHandoff", "now", "maxFastConcurrency", "maxNormalConcurrency", "maxAttempts", "recoveryOlderThanMs",
-      "recoverOnStart", "externalPollIntervalMs", "onProcessed", "onError",
+      "webOnly", "recoverOnStart", "externalPollIntervalMs", "onProcessed", "onError",
     ] as const) {
       const value = readConfig(options, key);
       if (value !== undefined) {

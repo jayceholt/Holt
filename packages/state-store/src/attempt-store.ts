@@ -303,9 +303,13 @@ export class SqliteAttemptStore {
     }
   }
 
-  emitStop(fence: RunFence, createdAt: TimestampMs): void {
-    this.enqueueMailboxOnce({ eventId: JSON.stringify(["attempt.stop", fence.attemptId, fence.runEpoch]),
-      direction: "outbound", taskId: fence.taskId, nodeId: fence.nodeId, payload: { kind: "attempt.stop", fence }, createdAt });
+  emitStop(fence: RunFence, createdAt: TimestampMs, reason?: "user"): void {
+    const eventId = JSON.stringify(["attempt.stop", fence.attemptId, fence.runEpoch]);
+    const existing = new SqliteMailboxStore(this.db).get(eventId);
+    // Reuse only the original reason. enqueueMailboxOnce still checks the entire fence and pending state.
+    if (existing) reason = existing.payload.reason === "user" ? "user" : undefined;
+    this.enqueueMailboxOnce({ eventId,
+      direction: "outbound", taskId: fence.taskId, nodeId: fence.nodeId, payload: { kind: "attempt.stop", fence, ...(reason && { reason }) }, createdAt });
   }
 
   emitTaskUpdated(taskId: TaskId, createdAt: TimestampMs): void {

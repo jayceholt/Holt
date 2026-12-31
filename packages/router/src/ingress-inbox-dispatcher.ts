@@ -55,6 +55,7 @@ export interface IngressInboxDispatcherOptions<TResult = unknown> {
    * disable startup recovery via `recoverOnStart: false`.
    */
   readonly recoveryOlderThanMs?: number;
+  readonly webOnly?: boolean;
   readonly recoverOnStart?: boolean;
   readonly externalPollIntervalMs?: number;
   readonly onProcessed?: (record: IngressInboxRecord, result: ProcessedResult<TResult>) => void | Promise<void>;
@@ -160,6 +161,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
   private readonly onCommitted?: IngressInboxDispatcherOptions<TResult>["onCommitted"];
   private readonly eventSink?: ControlEventSink;
   private readonly cardHandoff: IngressCardHandoffPort | undefined;
+  private readonly filter: { webOnly?: boolean };
   private readonly store: IngressInboxStore;
   private readonly dispatch: IngressInboxDispatcherOptions<TResult>["dispatch"];
   private readonly onProcessed: IngressInboxDispatcherOptions<TResult>["onProcessed"];
@@ -202,6 +204,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
     if (sink !== undefined) this.eventSink = validateStore(sink, ["publish"]);
     const handoff = option("cardHandoff");
     if (handoff !== undefined) this.cardHandoff = validateStore(handoff, ["commit"]);
+    this.filter = option("webOnly") === true ? { webOnly: true } : {};
     this.store = validateStore(option("store"));
     this.dispatch = callable(option("dispatch"));
     const now = option("now");
@@ -261,7 +264,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
     });
     try {
       const recovered = this.recoverOnStart
-        ? this.store.recoverProcessing(this.readClock(), {
+        ? this.store.recoverProcessing(this.readClock(), { ...this.filter,
             olderThanMs: this.recoveryOlderThanMs, maxAttempts: this.maxAttempts,
           })
         : { requeued: 0, failed: 0 };
@@ -350,7 +353,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
           : this.inFlightNormal < this.maxNormalConcurrency)) {
           const nowMs = this.readClock();
           if (this.state !== "running") break;
-          const record = this.store.claimNext({ priority, excludeLanes: [...this.activeLanes], nowMs });
+          const record = this.store.claimNext({ ...this.filter, priority, excludeLanes: [...this.activeLanes], nowMs });
           if (!record) {
             sawEmptyClaim = true;
             break;
@@ -414,7 +417,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
           this.inFlightNormal < this.maxNormalConcurrency;
         if ((hitPoolBudget || this.microtaskStreak >= MICROTASK_YIELD_THRESHOLD) && hasOpenSlot) {
           this.scheduleYieldedPump();
-        } else if (sawEmptyClaim && hasOpenSlot && this.store.listPending(1).length > 0) {
+        } else if (sawEmptyClaim && hasOpenSlot && this.store.listPending(1, this.filter).length > 0) {
           // Another process/worker (or another active lane) blocks pending work while capacity exists; poll until unblocked.
           this.scheduleExternalPoll();
         } else if (totalClaimed === 0 && this.inFlightFast === 0 && this.inFlightNormal === 0) {
@@ -475,7 +478,9 @@ export class IngressInboxDispatcher<TResult = unknown> {
     }
 
     if (this.completion) {
-      const outcome = this.completion.commitProcessed(callbackRecord, result);
+      const outcome = result && typeof result === "object" && Object.getOwnPropertyDescriptor(result, "kind")?.value === "failed"
+        ? this.completion.commitFailed(callbackRecord, result)
+        : this.completion.commitProcessed(callbackRecord, result);
       if (outcome.status === "stale_claim") return undefined;
       this.publish(callbackRecord, outcome.batch);
       return { kind: "processed", record: callbackRecord, result: result as ProcessedResult<TResult> };
@@ -578,7 +583,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
         this.inFlightNormal || this.pumping || this.pumpScheduled || this.yieldTimer !== undefined) return;
     const generation = this.enqueueGen;
     try {
-      if (this.store.listPending(1).length || generation !== this.enqueueGen) {
+      if (this.store.listPending(1, this.filter).length || generation !== this.enqueueGen) {
         this.scheduleExternalPoll();
         return;
       }

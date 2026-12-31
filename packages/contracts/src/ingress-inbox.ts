@@ -35,12 +35,14 @@ export interface IngressInboxEnqueueResult {
 }
 
 export interface IngressInboxClaimOptions {
+  readonly webOnly?: boolean;
   readonly excludeLanes?: readonly string[];
   readonly priority?: IngressInboxPriority;
   readonly nowMs: TimestampMs;
 }
 
 export interface IngressInboxRecoveryOptions {
+  readonly webOnly?: boolean;
   readonly olderThanMs?: number;
   readonly maxAttempts?: number;
 }
@@ -77,5 +79,5 @@ export interface IngressInboxStore {
     options?: IngressInboxRecoveryOptions,
   ): IngressInboxRecoveryResult;
   listByLane(laneKey: string, options?: IngressInboxListOptions): readonly IngressInboxRecord[];
-  listPending(limit?: number): readonly IngressInboxRecord[];
+  listPending(limit?: number, options?: { webOnly?: boolean }): readonly IngressInboxRecord[];
 }

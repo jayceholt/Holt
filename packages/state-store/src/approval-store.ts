@@ -314,6 +314,11 @@ export class SqliteApprovalStore implements ApprovalStore {
   }
 
   resolve(input: ResolveApprovalInput): SubmitApprovalResult {
+    return inImmediateTx(this.db, () => this.resolveInTx(input));
+  }
+
+  resolveInTx(input: ResolveApprovalInput, expected?: ApprovalRecord): SubmitApprovalResult {
+    if (!this.db.isTransaction) throw new Error("Expected approval transaction");
     const { approvalId, actorId, source, decision, editedArgs, now } = input;
     let edited: string | null = null;
     try {
@@ -327,10 +332,15 @@ export class SqliteApprovalStore implements ApprovalStore {
     } catch {
       return { kind: "invalid", reason: "Invalid approval resolution" };
     }
-    return inImmediateTx<SubmitApprovalResult>(this.db, () => {
+    {
       const nowMs = now();
       try { timestamp(nowMs); } catch { return { kind: "invalid", reason: "Invalid approval timestamp" }; }
-      if (!this.get(approvalId)) return { kind: "unavailable", reason: "Approval not found" };
+      const current = this.get(approvalId);
+      if (expected && (current?.phase !== "pending" || current.proposalHash !== expected.proposalHash ||
+          JSON.stringify(current) !== JSON.stringify(expected))) {
+        return { kind: "unavailable", reason: "Approval changed" };
+      }
+      if (!current) return { kind: "unavailable", reason: "Approval not found" };
       const applied = this.apply(approvalId, nowMs, source, decision, actorId, edited);
       if (applied) return { kind: "applied", resolution: applied };
 
@@ -351,7 +361,7 @@ export class SqliteApprovalStore implements ApprovalStore {
         return { kind: "expired", resolution };
       }
       return { kind: "invalid", reason: "Approval resolution precondition not met" };
-    });
+    }
   }
 
   markOverdue(approvalId: string, now: ApprovalClock): MarkOverdueResult {
