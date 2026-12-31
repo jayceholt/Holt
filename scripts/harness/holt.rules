@@ -1,0 +1,21 @@
+# Prefix rules cover direct argv only. The launcher must reject Windows absolute
+# command paths, shell wrappers (cmd /c, bash -c) and chained commands.
+# Never rely on prefix matching to catch these forms.
+prefix_rule(pattern=["git", "push", "--force"], decision="forbidden")
+prefix_rule(pattern=["git", "push", "-f"], decision="forbidden")
+prefix_rule(pattern=["git", "push", "--force-with-lease"], decision="forbidden")
+prefix_rule(pattern=["git", "reset", "--hard"], decision="forbidden")
+prefix_rule(pattern=["gh", "pr", "merge"], decision="forbidden")
+prefix_rule(pattern=["git", "worktree", "remove", "--force"], decision="forbidden")
+prefix_rule(pattern=["git", "worktree", "remove", "-f"], decision="forbidden")
+prefix_rule(pattern=["rm", "-rf", "/"], decision="forbidden")
+
+prefix_rule(pattern=["npm", "install"], decision="prompt")
+prefix_rule(pattern=["npm", "i"], decision="prompt")
+prefix_rule(pattern=["npm", "add"], decision="prompt")
+prefix_rule(pattern=["git", "clean", "-fd"], decision="prompt")
+
+prefix_rule(pattern=["git", "status"], decision="allow")
+prefix_rule(pattern=["git", "diff"], decision="allow")
+prefix_rule(pattern=["git", "log"], decision="allow")
+prefix_rule(pattern=["git", "rev-parse"], decision="allow")
