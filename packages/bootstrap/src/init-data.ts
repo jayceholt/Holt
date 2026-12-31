@@ -1,4 +1,8 @@
 import {
+  WORKER_SCHEMA_NAME, WORKER_SCHEMA_VERSION, installWorkerSchema,
+  installWorkerContractChecks, verifyWorkerSchema,
+} from "./worker-schema.js";
+import {
   APPROVAL_SCHEMA_NAME, APPROVAL_SCHEMA_VERSION, installApprovalSchema,
   installApprovalContractChecks, verifyApprovalSchema,
 } from "./approval-schema.js";
@@ -411,6 +415,19 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
     ).run(APPROVAL_SCHEMA_VERSION, APPROVAL_SCHEMA_NAME, nowMs);
     if (db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(APPROVAL_SCHEMA_VERSION)?.name !== APPROVAL_SCHEMA_NAME) {
       throw new Error(`Unexpected schema migration at version ${APPROVAL_SCHEMA_VERSION}`);
+    }
+    const existingV7 = db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(WORKER_SCHEMA_VERSION);
+    if (existingV7 && existingV7.name !== WORKER_SCHEMA_NAME) {
+      throw new Error(`Unexpected schema migration at version ${WORKER_SCHEMA_VERSION}`);
+    }
+    installWorkerSchema(db);
+    installWorkerContractChecks(db);
+    verifyWorkerSchema(db);
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(WORKER_SCHEMA_VERSION, WORKER_SCHEMA_NAME, nowMs);
+    if (db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(WORKER_SCHEMA_VERSION)?.name !== WORKER_SCHEMA_NAME) {
+      throw new Error(`Unexpected schema migration at version ${WORKER_SCHEMA_VERSION}`);
     }
 
     const localNode: NodeDescriptor = {

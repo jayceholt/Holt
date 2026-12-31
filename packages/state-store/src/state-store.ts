@@ -1,3 +1,5 @@
+import { SqliteWorkerReceiptStore } from "./worker-receipt-store.js";
+import { SqliteWorkerRunStore } from "./worker-run-store.js";
 import { SqliteApprovalExecutionStore } from "./approval-execution.js";
 import { SqliteApprovalStore } from "./approval-store.js";
 import { SqliteCoordinatorStore } from "./coordinator-store.js";
@@ -14,6 +16,8 @@ import { verifySchema } from "./sqlite.js";
 
 export class HoltStateStore {
   readonly db: DatabaseSync;
+  readonly workerRuns: SqliteWorkerRunStore;
+  readonly workerReceipts: SqliteWorkerReceiptStore;
   readonly approvals: SqliteApprovalStore;
   readonly approvalExecution: SqliteApprovalExecutionStore;
   readonly routes: SqliteRouteTableStore;
@@ -28,6 +32,8 @@ export class HoltStateStore {
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.workerRuns = new SqliteWorkerRunStore(db);
+    this.workerReceipts = new SqliteWorkerReceiptStore(db);
     this.approvals = new SqliteApprovalStore(db);
     this.approvalExecution = new SqliteApprovalExecutionStore(db);
     this.routes = new SqliteRouteTableStore(db);
