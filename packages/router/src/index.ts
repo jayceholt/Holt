@@ -11,3 +11,6 @@ export * from "./ingress-lane.js";
 export * from "./ingress-inbox-dispatcher.js";
 export * from "./buffered-orchestrator.js";
 export * from "./card-delivery-plan.js";
+export * from "./card-intent.js";
+export * from "./card-dedup.js";
+export * from "./card-prompt-handler.js";
