@@ -20,7 +20,10 @@
     "init-data": "npm run build && node packages/bootstrap/dist/cli.js",
     "build:web-mvp": "tsc -b packages/web-mvp && node packages/web-mvp/build.mjs",
     "export:web-mvp": "tsc -b packages/web-mvp && node packages/web-mvp/build.mjs --export",
-    "web:mvp": "npm run build:web-mvp && node packages/web-mvp/serve.mjs"
+    "web:mvp": "npm run build:web-mvp && node packages/web-mvp/serve.mjs",
+    "lint:holt": "node scripts/lint-holt.mjs --all",
+    "lint:diff": "node scripts/lint-holt.mjs --diff",
+    "test:harness": "node scripts/test-harness.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

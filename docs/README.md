@@ -28,3 +28,5 @@
 
 - [`holt.html`](./holt.html) — Holt 全景架构说明
 - [`holt-mvp.html`](./holt-mvp.html) — Holt MVP 里程碑架构说明
+- [`architecture/Holt-系统迭代总架构图.html`](./architecture/Holt-系统迭代总架构图.html) — Holt 唯一迭代架构母图（`v1.0–v8.0`，仓库单一事实源）
+- [`architecture/verify-arch-versions.mjs`](./architecture/verify-arch-versions.mjs) — 架构图 9 版本历史回溯与 SVG/JS 语法校验脚本

@@ -1,0 +1,22 @@
+#!/usr/bin/env sh
+set -eu
+
+zero=0000000000000000000000000000000000000000
+refs=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" != "$zero" ] || continue
+  base=$remote_sha
+  if [ "$base" = "$zero" ]; then
+    base=origin/main
+  fi
+  refs="${refs}${base} ${local_sha}
+"
+done
+
+[ -n "$refs" ] || exit 0
+node scripts/lint-holt.mjs --all --require-gates
+printf '%s' "$refs" | while read -r base head; do
+  [ -n "$base" ] || continue
+  node scripts/lint-holt.mjs --diff "$base" --head "$head" --require-gates
+done
+npm run typecheck
