@@ -1,4 +1,4 @@
-import type { CoordinatorAttempt, CoordinatorCommand, CoordinatorResult, CoordinatorTaskCard, FencedAttemptReceipt, AttemptId, HookVerdictAction, RunFence, TaskId, TimestampMs } from "@holt/contracts";
+import type { CardSpec, TaskDispatch, CoordinatorPolicy, CoordinatorAttempt, CoordinatorCommand, CoordinatorResult, CoordinatorTaskCard, FencedAttemptReceipt, AttemptId, HookVerdictAction, RunFence, TaskId, TimestampMs } from "@holt/contracts";
 
 export interface CardInboxTx {
   appendOnce(input: {
@@ -55,5 +55,29 @@ export interface CoordinatorCommandStorePort {
       | { readonly kind: "settled"; readonly taskId: TaskId; readonly attemptId: AttemptId; readonly revision: number }
       | { readonly kind: "continue_card_inbox" }
       | { readonly kind: "rejected"; readonly reason: string };
+  };
+}
+
+export interface ReservedAttemptSlot {
+  readonly fence: RunFence;
+  readonly dispatch: TaskDispatch;
+  readonly spec: CardSpec;
+  readonly baseOid: string;
+  readonly ticket: number;
+  readonly revision: number;
+  readonly startDeadline: TimestampMs;
+  readonly startEventId: string;
+}
+
+export type ConfirmStartedResult =
+  | { readonly ok: true; readonly turnNo: number; readonly leaseUntil: TimestampMs }
+  | { readonly ok: false; readonly reason: "stale_or_expired" };
+
+export interface SchedulerStorePort {
+  readonly scheduling: {
+    reserveNextSlot(now: TimestampMs | CoordinatorClock, policy?: Partial<CoordinatorPolicy>): ReservedAttemptSlot | undefined;
+    confirmStarted(fence: RunFence, now: TimestampMs | CoordinatorClock, leaseMs?: number): ConfirmStartedResult;
+    recomputeQueuePositions(now: TimestampMs | CoordinatorClock, queueAgingMs?: number):
+      readonly { taskId: TaskId; attemptId: AttemptId; queuePosition: number }[];
   };
 }
