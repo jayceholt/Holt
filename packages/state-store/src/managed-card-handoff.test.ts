@@ -305,3 +305,32 @@ for (const op of ["new_attempt", "reassign", "reopen"] as const) {
       staticInputsRef: op === "reopen" ? "wake:tick" : updated.prefix.staticInputsRef });
   });
 }
+
+test("managed reopen restores overflowing legacy JSON verbatim", t => {
+  const { db, bridge, ref } = fixture(t);
+  bridge.create("A", draft, "interactive", 1);
+  const raw = JSON.stringify({ notes: "x".repeat(490) });
+  db.prepare("UPDATE task_cards SET scope_summary=? WHERE card_id='A'").run(raw);
+  bridge.apply({ op: "archive", cardId: "A", expectedRevision: ref("A").revision }, 2);
+  assert.equal(db.prepare("SELECT summary FROM task_ledger WHERE task_id='A'").get()?.summary, raw);
+  bridge.reopen(ref("A"), 3);
+  assert.equal(db.prepare("SELECT scope_summary FROM task_cards WHERE card_id='A'").get()?.scope_summary, raw);
+  assert.equal(bridge.getVisible(scope, "A")?.closedAt, undefined);
+});
+
+test("unmanaged merged source rejects attempt switches at its current revision", t => {
+  const { legacy, db } = fixture(t);
+  const source = legacy.create("A", draft, "interactive", 1);
+  const target = legacy.create("B", draft, "interactive", 2);
+  legacy.apply({ op: "merge_cards", cardId: "A", expectedRevision: source.revision, target }, 3);
+  const card = legacy.getVisible(scope, "A")!;
+  assert.equal(card.mergedInto, "B");
+  const snapshot = () => [legacy.getVisible(scope, "A"), db.prepare("SELECT * FROM task_ledger WHERE task_id='A'").get(),
+    db.prepare("SELECT * FROM task_attempts WHERE card_id='A'").all()];
+  const before = snapshot();
+  for (const command of [{ op: "new_attempt", reason: "retry" }, { op: "reassign", engine: "agy", nodeId: "other" }] as const) {
+    const result = legacy.apply({ ...command, cardId: "A", expectedRevision: card.revision }, 4);
+    assert.ok("code" in result && result.code === "card_busy");
+    assert.deepEqual(snapshot(), before);
+  }
+});
