@@ -9,3 +9,4 @@ export {
   isTerminalAttemptStatus,
   type CoordinatorPolicy,
 } from "@holt/contracts";
+export { TaskCoordinator, newAttemptId } from "./coordinator.js";

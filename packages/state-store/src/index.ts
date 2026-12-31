@@ -13,3 +13,4 @@ export {
 export * from "./card-routing-store.js";
 export * from "./card-routing-tx-bridge.js";
 export { SqliteCoordinatorStore, immediate } from "./coordinator-store.js";
+export * from "./attempt-store.js";
