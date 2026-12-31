@@ -1,3 +1,4 @@
+import { hasText, segment, installTaskCardContractChecks, verifyTaskCardSchema, TASK_CARD_SCHEMA_DDL } from "./task-card-schema.js";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { NodeDescriptor } from "@holt/contracts";
@@ -133,16 +134,6 @@ CREATE INDEX IF NOT EXISTS idx_eval_traces_recorded ON eval_traces(recorded_at);
 // databases. Add write checks without rebuilding tables or rewriting user rows.
 // Only static identifiers from the schema below are interpolated.
 function installContractChecks(db: DatabaseSync): void {
-  const segment = (field: string) =>
-    `typeof(NEW.${field}) = 'text' AND NEW.${field} <> '' AND NEW.${field} NOT GLOB '*.'
-     AND lower(substr(NEW.${field}, 1, instr(NEW.${field} || '.', '.') - 1)) NOT IN
-       ('con','prn','aux','nul','com1','com2','com3','com4','com5','com6','com7','com8','com9',
-        'lpt1','lpt2','lpt3','lpt4','lpt5','lpt6','lpt7','lpt8','lpt9')
-     AND instr(NEW.${field}, char(0)) = 0 AND NEW.${field} NOT GLOB '*[^a-zA-Z0-9._-]*'`;
-  // Use the same whitespace set as String.trim() in the contract validators.
-  const hasText = (expr: string) =>
-    `typeof(${expr}) = 'text' AND length(trim(${expr}, char(9,10,11,12,13,32,160,5760,
-      8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))) > 0`;
   const nonblank = (field: string) => hasText(`NEW.${field}`);
   const anchor = (kind: string) => {
     const prefix = `(NEW.channel || ':${kind}:')`;
@@ -366,6 +357,17 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
 
     if (db.prepare("SELECT name FROM schema_migrations WHERE version = 2").get()?.name !== "ingress_inbox_schema") {
       throw new Error("Unexpected schema migration at version 2");
+    }
+
+    db.exec(TASK_CARD_SCHEMA_DDL);
+    installTaskCardContractChecks(db);
+    verifyTaskCardSchema(db);
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(3, "task_card_inbox_schema", nowMs);
+
+    if (db.prepare("SELECT name FROM schema_migrations WHERE version = 3").get()?.name !== "task_card_inbox_schema") {
+      throw new Error("Unexpected schema migration at version 3");
     }
 
     const localNode: NodeDescriptor = {

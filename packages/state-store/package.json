@@ -12,9 +12,7 @@
     }
   },
   "dependencies": {
+    "@holt/bootstrap": "*",
     "@holt/contracts": "*"
-  },
-  "devDependencies": {
-    "@holt/bootstrap": "*"
   }
 }
