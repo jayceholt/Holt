@@ -310,7 +310,7 @@ test("INV-14 cold recovery reuses the original attempt, engine and worktree", t 
 
 test("INV-15 v6 ingress FIFO, dedup and processing lease expiry survive restart alongside approvals", t => {
   const { a, seed, store, db, file } = setup(t);
-  assert.equal(db.prepare("SELECT max(version) v FROM schema_migrations").get()?.v, 8);
+  assert.equal(db.prepare("SELECT max(version) v FROM schema_migrations").get()?.v, 9);
   a.createRequest(seed());
   const q = store.ingressInbox;
   const input = { sourceEventId: "first", laneKey: "lane", category: "prompt" as const,
