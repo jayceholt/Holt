@@ -118,6 +118,13 @@ export class SqliteTaskLedgerStore implements TaskLedgerStore {
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      if (this.db.prepare(`
+        SELECT 1 FROM task_ledger WHERE task_id = ? AND (active_attempt_id IS NOT NULL OR run_fence IS NOT NULL)
+        UNION ALL
+        SELECT 1 FROM approval_requests WHERE task_id = ? AND phase IN ('pending','ready','started')
+      `).get(taskId, taskId)) {
+        throw new Error(`Execution-fenced task ${taskId} must transition via fenced approval/coordinator store`);
+      }
       if (this.db.prepare("SELECT 1 FROM task_card_schedules WHERE task_id = ?").get(taskId)) {
         throw new Error(`Coordinator-managed task ${taskId} must transition via the task coordinator`);
       }
@@ -135,7 +142,7 @@ export class SqliteTaskLedgerStore implements TaskLedgerStore {
       const nextArtifacts = refs ?? current.artifactRefs;
       const result = this.db.prepare(`
         UPDATE task_ledger SET status = ?, updated_at = ?, summary = ?, artifact_refs_json = ?
-        WHERE task_id = ? AND status = ?
+        WHERE task_id = ? AND status = ? AND active_attempt_id IS NULL AND run_fence IS NULL
           AND NOT EXISTS (SELECT 1 FROM task_cards WHERE card_id = ?)
       `).run(toStatus, updatedAt, nextSummary, JSON.stringify(nextArtifacts), taskId, current.status, taskId);
       if (Number(result.changes) !== 1) {

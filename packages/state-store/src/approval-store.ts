@@ -24,14 +24,14 @@ const waiting = `EXISTS (SELECT 1 FROM task_ledger t
   WHERE t.task_id = approval_requests.task_id AND t.active_attempt_id = approval_requests.attempt_id
     AND t.status = 'waiting_approval')`;
 
-function clean(value: string, length?: number): string {
+export function clean(value: string, length?: number): string {
   if (!sqliteText(value).trim() || (length !== undefined && [...value].length !== length)) {
     throw new RangeError("Invalid approval field");
   }
   return value;
 }
 
-function timestamp(value: number): number {
+export function timestamp(value: number): number {
   checkTimestamp(value);
   if (!Number.isSafeInteger(value)) throw new RangeError("Expected integer milliseconds");
   return value;
@@ -112,7 +112,7 @@ function canonicalJson(value: unknown): string {
   return encode(value);
 }
 
-function objectJson(value: unknown): string {
+export function objectJson(value: unknown): string {
   const json = canonicalJson(value);
   if (!json.startsWith("{")) throw new TypeError("Expected JSON object");
   return json;
@@ -125,14 +125,14 @@ function freezeTree(value: unknown): void {
   }
 }
 
-function readObject<T>(raw: unknown, column: string): T {
+export function readObject<T>(raw: unknown, column: string): T {
   const value = parseJson(raw, column);
   objectJson(value);
   freezeTree(value);
   return value as T;
 }
 
-function readProposal(raw: unknown) {
+export function readProposal(raw: unknown) {
   const p = readObject<ApprovalRecord["proposal"]>(raw, "proposal_json");
   if (!p.args || typeof p.args !== "object" || Array.isArray(p.args) || typeof p.rewritten !== "boolean") {
     throw new TypeError("Invalid tool proposal");
@@ -202,15 +202,6 @@ export class SqliteApprovalStore implements ApprovalStore {
       ORDER BY requested_at DESC, approval_id ASC`).all(sqliteText(taskId)).map(decodeRecord);
   }
 
-  private emit(r: ApprovalRecord, event: ApprovalRequestedEvent | ApprovalResolvedEvent | ApprovalOverdueEvent) {
-    const id = `approval:${r.approvalId}:${event.type.split(".")[1]}`;
-    const result = this.db.prepare(`INSERT INTO mailbox_events
-      (event_id, direction, task_id, node_id, payload_json, consumed, created_at)
-      VALUES (?, 'outbound', ?, ?, ?, 0, ?)`)
-      .run(id, r.taskId, r.nodeId, JSON.stringify(event), event.timestamp);
-    if (result.changes !== 1) throw new Error("Approval event insertion failed");
-  }
-
   createRequest(input: CreateApprovalInput): CreateApprovalResult {
     const { approvalId, runFence, taskId, attemptId, toolCallId, toolName, riskLevel,
       timeoutPolicy, proposalHash, nowMs } = input;
@@ -249,16 +240,11 @@ export class SqliteApprovalStore implements ApprovalStore {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending') RETURNING ${columns}`)
         .get(approvalId, taskId, attemptId, toolCallId, task.session_id!, task.node_id!, toolName,
           riskLevel, proposalJson, proposalHash, nowMs, expiresAt, timeoutPolicy)!);
-      this.emit(record, { type: "approval.requested", ...identity(record), nodeId: record.nodeId,
+      emit(this.db, record, { type: "approval.requested", ...identity(record), nodeId: record.nodeId,
         riskLevel, toolName, actionSummary: proposal.proposedAction, details: proposal.impactSummary,
         timeoutPolicy, expiresAt, timestamp: nowMs });
       return { kind: "created", record };
     });
-  }
-
-  private emitResolved(r: ApprovalRecord) {
-    this.emit(r, { type: "approval.resolved", ...identity(r), ...decisionOf(r.outcome),
-      decidedBy: r.decidedBy!, timestamp: r.decidedAt! });
   }
 
   private apply(approvalId: string, nowMs: number, source: string, decision: string,
@@ -285,7 +271,7 @@ export class SqliteApprovalStore implements ApprovalStore {
         .get(nowMs, record.taskId, record.attemptId);
       if (!cancelled) throw new Error("Approval cancellation lost its waiting task");
     }
-    this.emitResolved(record);
+    emitResolved(this.db, record);
     return recordToResolved(record);
   }
 
@@ -339,7 +325,7 @@ export class SqliteApprovalStore implements ApprovalStore {
         .get(nowMs, sqliteText(approvalId), nowMs);
       if (!row) return { kind: "skipped" };
       const record = decodeRecord(row);
-      this.emit(record, { type: "approval.overdue", ...identity(record), timeoutPolicy: "keep_waiting",
+      emit(this.db, record, { type: "approval.overdue", ...identity(record), timeoutPolicy: "keep_waiting",
         expiresAt: record.expiresAt, timestamp: nowMs });
       return { kind: "marked", record };
     });
@@ -371,14 +357,32 @@ export class SqliteApprovalStore implements ApprovalStore {
   invalidateAttemptApprovals(taskId: TaskId, attemptId: AttemptId, now: ApprovalClock): number {
     return inImmediateTx(this.db, () => {
       const nowMs = timestamp(now());
-      const rows = this.db.prepare(`UPDATE approval_requests SET outcome = 'invalidated',
-        decided_by = ?, decided_at = MAX(COALESCE(overdue_at, requested_at), ?), phase = 'void'
-        WHERE task_id = ? AND attempt_id = ? AND phase = 'pending' RETURNING ${columns}`)
-        .all(SYSTEM_TASK_ACTOR, nowMs, sqliteText(taskId), sqliteText(attemptId));
-      for (const row of rows) this.emitResolved(decodeRecord(row));
-      const ready = this.db.prepare(`UPDATE approval_requests SET phase = 'void'
-        WHERE task_id = ? AND attempt_id = ? AND phase = 'ready'`).run(taskId, attemptId);
-      return rows.length + Number(ready.changes);
+      return invalidateInTx(this.db, taskId, attemptId, nowMs);
     });
   }
+}
+
+export function invalidateInTx(db: DatabaseSync, taskId: TaskId, attemptId: AttemptId, nowMs: number) {
+  const rows = db.prepare(`UPDATE approval_requests SET outcome = 'invalidated',
+    decided_by = ?, decided_at = MAX(COALESCE(overdue_at, requested_at), ?), phase = 'void'
+    WHERE task_id = ? AND attempt_id = ? AND phase = 'pending' RETURNING ${columns}`)
+    .all(SYSTEM_TASK_ACTOR, nowMs, sqliteText(taskId), sqliteText(attemptId));
+  for (const row of rows) emitResolved(db, decodeRecord(row));
+  const ready = db.prepare(`UPDATE approval_requests SET phase = 'void'
+    WHERE task_id = ? AND attempt_id = ? AND phase = 'ready'`).run(taskId, attemptId);
+  return rows.length + Number(ready.changes);
+}
+
+function emit(db: DatabaseSync, r: ApprovalRecord, event: ApprovalRequestedEvent | ApprovalResolvedEvent | ApprovalOverdueEvent) {
+  const id = `approval:${r.approvalId}:${event.type.split(".")[1]}`;
+  const result = db.prepare(`INSERT INTO mailbox_events
+    (event_id, direction, task_id, node_id, payload_json, consumed, created_at)
+    VALUES (?, 'outbound', ?, ?, ?, 0, ?)`)
+    .run(id, r.taskId, r.nodeId, JSON.stringify(event), event.timestamp);
+  if (result.changes !== 1) throw new Error("Approval event insertion failed");
+}
+
+function emitResolved(db: DatabaseSync, r: ApprovalRecord) {
+  emit(db, r, { type: "approval.resolved", ...identity(r), ...decisionOf(r.outcome),
+    decidedBy: r.decidedBy!, timestamp: r.decidedAt! });
 }
