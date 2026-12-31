@@ -1,3 +1,4 @@
+import { CARD_ROUTING_SCHEMA_DDL, installCardRoutingContractChecks, verifyCardRoutingSchema } from "./card-routing-schema.js";
 import { hasText, segment, installTaskCardContractChecks, verifyTaskCardSchema, TASK_CARD_SCHEMA_DDL } from "./task-card-schema.js";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -368,6 +369,17 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
 
     if (db.prepare("SELECT name FROM schema_migrations WHERE version = 3").get()?.name !== "task_card_inbox_schema") {
       throw new Error("Unexpected schema migration at version 3");
+    }
+
+    db.exec(CARD_ROUTING_SCHEMA_DDL);
+    installCardRoutingContractChecks(db);
+    verifyCardRoutingSchema(db);
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(4, "card_routing_schema", nowMs);
+
+    if (db.prepare("SELECT name FROM schema_migrations WHERE version = 4").get()?.name !== "card_routing_schema") {
+      throw new Error("Unexpected schema migration at version 4");
     }
 
     const localNode: NodeDescriptor = {

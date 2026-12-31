@@ -9,7 +9,7 @@ import {
 } from "@holt/contracts";
 import { checkTimestamp, parseJson, selectColumns, sqliteText } from "./sqlite.js";
 import { decodeTaskRecord } from "./task-ledger-store.js";
-import { inImmediateTx } from "./transaction.js";
+import { inImmediateTx, registerDbOwner } from "./transaction.js";
 
 interface AttemptInput {
   readonly cardId: CardId;
@@ -119,7 +119,9 @@ function decodeAttempt(row: Row): TaskAttempt {
 }
 
 export class SqliteTaskCardStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    registerDbOwner(this, db);
+  }
 
   get(cardId: CardId): TaskCard | undefined {
     const row = this.db.prepare(cardsQuery + " WHERE c.card_id = ?").get(id(cardId));

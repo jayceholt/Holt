@@ -8,6 +8,12 @@ import type { TaskStatus, WorkerReceipt } from "./ledger.js";
 import type { ValidationResult } from "./validators.js";
 
 export type CardId = TaskId;
+
+export function parseCardId(value: string): CardId {
+  if (typeof value !== "string" || !isValidSegmentId(value)) throw new Error("Invalid CardId");
+  return value as CardId;
+}
+
 export type AttemptId = string;
 
 export interface EngineModel {

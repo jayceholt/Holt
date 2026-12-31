@@ -8,6 +8,7 @@
 | :--- | :---: | :--- | :--- |
 | [10-24-pr10-pr24-router-ingress.md](./10-24-pr10-pr24-router-ingress.md) | PR `#10`–`#24` | `@holt/router` / `@holt/state-store` | Router 入口骨架、安全守卫与处理器注册表、确定性路由解析 `RouteResolver`、Prompt 主链路前半段及 `IngressInbox` 分车道持久化缓冲 |
 | [26-32-pr26-pr32-m1-task-card-inbox.md](./26-32-pr26-pr32-m1-task-card-inbox.md) | PR `#26`–`#32` | `@holt/contracts` / `@holt/bootstrap` / `@holt/state-store` / `@holt/router` | **M1 TaskCard & CardInbox**：任务卡与多 Attempt 领域契约、SQLite Schema v3 增量迁移、三层围栏、CardInbox CAS 与显式广播、同库单事务原子交接、Router/Dispatcher 全链路切换 |
+| [33-39-pr33-pr39-m2-card-router-cmd-wake.md](./33-39-pr33-pr39-m2-card-router-cmd-wake.md) | PR `#33`–`#39` | `@holt/contracts` / `@holt/bootstrap` / `@holt/ingress-adapter` / `@holt/state-store` / `@holt/router` | **M2 CardRouter & Command/Wake**：Card 级双入口路由、SQLite Schema v4 三表与单事务提交器、零 LLM 硬匹配解析器、受限 LLM 白名单分类与 30 天查重、9 类快车道原子控制指令、隔离巡检与 V2 消费器切换 |
 
 ## 包内快速入口（Diátaxis Compass）
 

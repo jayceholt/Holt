@@ -1,3 +1,4 @@
+import { registerDbOwner } from "./transaction.js";
 import type { DatabaseSync } from "node:sqlite";
 import {
   assertValidTaskTransition,
@@ -70,7 +71,9 @@ export function decodeTaskRecord(row: Record<string, unknown>): TaskRecord {
 }
 
 export class SqliteTaskLedgerStore implements TaskLedgerStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    registerDbOwner(this, db);
+  }
 
   create(dispatch: TaskDispatch): TaskRecord {
     const validation = validateTaskDispatch(dispatch);

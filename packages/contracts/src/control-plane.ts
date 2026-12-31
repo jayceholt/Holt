@@ -1,3 +1,4 @@
+import type { RoutingOutcome } from "./card-routing.js";
 import type {
   ArtifactUri,
   ChannelKind,
@@ -81,6 +82,8 @@ export interface NodeHeartbeatEvent {
 
 /** Discriminated union of all control-plane events streamed to clients and adapters. */
 export type ControlPlaneEvent =
+  | RoutingResultEvent
+  | RoutingExpiredEvent
   | SessionDeltaEvent
   | SessionSettledEvent
   | TaskUpdatedEvent
@@ -126,4 +129,26 @@ export interface SubmitApprovalRequest {
   decidedBy: string;
   reason?: string;
   decidedAt: TimestampMs;
+}
+
+export interface IngressAcceptedResponse {
+  readonly accepted: true;
+  readonly inboxSeq: number;
+  readonly sourceEventId: string;
+  readonly deduplicated: boolean;
+}
+
+export interface RoutingResultEvent {
+  readonly type: "routing.result";
+  readonly eventSeq: number;
+  readonly inboxSeq: number;
+  readonly outcome: RoutingOutcome;
+  readonly timestamp: TimestampMs;
+}
+
+export interface RoutingExpiredEvent {
+  readonly type: "routing.expired";
+  readonly eventSeq: number;
+  readonly promptSeq: number;
+  readonly timestamp: TimestampMs;
 }

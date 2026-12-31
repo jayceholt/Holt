@@ -1,3 +1,4 @@
+import { registerDbOwner } from "./transaction.js";
 import type { DatabaseSync } from "node:sqlite";
 import {
   validateRouteEntry,
@@ -37,7 +38,9 @@ function rowToRouteEntry(row: Record<string, unknown>): RouteEntry {
 }
 
 export class SqliteRouteTableStore implements RouteTableStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    registerDbOwner(this, db);
+  }
 
   getByKey(routeKey: string): RouteEntry | undefined {
     const row = this.db.prepare(`SELECT ${columns} FROM route_entries WHERE route_key = ?`)
