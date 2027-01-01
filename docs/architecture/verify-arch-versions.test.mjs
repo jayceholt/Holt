@@ -14,7 +14,7 @@ function temporaryGraph(t, content) {
   return path;
 }
 
-test('真实母图的九个独立历史快照', () => {
+test('真实母图的十个独立历史快照', () => {
   const { snapshots } = verifyArchGraph(graph);
   const rows = Object.entries(snapshots).map(([id, { nodes }]) => [
     id, ...['done', 'designed', 'planned'].map(status => nodes.filter(n => n.status === status).length),
@@ -29,6 +29,7 @@ test('真实母图的九个独立历史快照', () => {
     ['v7.0', 15, 1, 4],
     ['v7.1', 16, 0, 4],
     ['v8.0', 16, 0, 4],
+    ['v9.0', 17, 0, 3],
   ]);
 });
 
@@ -36,6 +37,13 @@ test('P-21 往返时每个节点的 status 和 tag 与独立快照一致', () =>
   const { snapshots, replay } = verifyArchGraph(graph);
   const route = ['v8.0', 'v1.0', 'v7.0', 'v8.0'];
   const frames = replay(route);
+  const latest = snapshots['v9.0'].nodes;
+  assert.deepEqual(latest.filter(n => n.isNew).map(n => n.id), ['trigger']);
+  assert.deepEqual(latest.filter(n => n.isUpdated).map(n => n.id).sort(),
+    ['cmd', 'contracts', 'control', 'inbox', 'ingress', 'store']);
+  const trigger = id => snapshots[id].nodes.find(n => n.id === 'trigger');
+  assert.match(trigger('v8.0').meta, /未实现/);
+  assert.match(trigger('v9.0').schema, /TriggerScheduler/);
   assert.deepEqual(frames[0], frames[3]);
   assert.deepEqual(frames, route.map(id => snapshots[id].nodes));
 });
@@ -103,7 +111,7 @@ test('节点数量和状态计数不变时仍拒绝替换或重复的固定 ID',
 
 test('P-21 逐一注入仅在指定往返第三帧出现的 status 或 tag 残留', t => {
   const path = temporaryGraph(t, html);
-  const ids = ['v1.0', 'v2.0', 'v3.0', 'v4.0', 'v5.0', 'v6.0', 'v7.0', 'v7.1', 'v8.0'];
+  const ids = ['v1.0', 'v2.0', 'v3.0', 'v4.0', 'v5.0', 'v6.0', 'v7.0', 'v7.1', 'v8.0', 'v9.0'];
   let checked = 0;
   for (const [a, from] of ids.entries()) for (const [b, to] of ids.entries()) {
     if (a === b) continue;
@@ -116,7 +124,7 @@ test('P-21 逐一注入仅在指定往返第三帧出现的 status 或 tag 残�
     assert.throws(() => verifyArchGraph(path), err => err.message.includes(`P-21 ${from} → ${to} → ${from}`));
     checked++;
   }
-  assert.equal(checked, 72);
+  assert.equal(checked, 90);
 });
 
 test('拒绝缺失、非法 viewBox、未闭合或结构损坏的 SVG', t => {
