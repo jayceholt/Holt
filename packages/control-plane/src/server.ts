@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import type { ControlPlaneError } from "@holt/contracts";
 import { IdempotencyConflictError } from "@holt/state-store";
 import { ControlPlaneFault, fail } from "./errors.js";
+import { readTrigger } from "./trigger-http.js";
 import { execute } from "./handlers.js";
 import { readPost, route } from "./http-router.js";
 import type { AuthPort, ControlPlaneOptions, Principal } from "./ports.js";
@@ -59,6 +60,10 @@ export function createControlPlaneServer(options: ControlPlaneOptions) {
         fail("FORBIDDEN");
       }
       const target = route(req);
+      if (target.op.startsWith("trigger") && !options.triggerAccess) fail("UNAVAILABLE");
+      if (target.op === "triggerList" || target.op === "triggerDetail" || target.op === "triggerRuns") {
+        return json(res, 200, readTrigger(options, actor, target.op, target.id, new URL(req.url!, url).searchParams));
+      }
       if (target.op === "workspace") return json(res, 200, workspace(options, actor));
       if (target.op === "events") {
         if (stopping) fail("UNAVAILABLE");

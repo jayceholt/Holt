@@ -9,3 +9,4 @@ export * from "./foreground-fetch.js";
 export * from "./foreground-prompts.js";
 export * from "./provider-sse.js";
 export * from "./runtime.js";
+export type { RuntimeTriggerOptions } from "./trigger-runtime.js";

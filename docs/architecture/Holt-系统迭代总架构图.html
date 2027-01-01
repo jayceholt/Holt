@@ -66,7 +66,7 @@
   </style>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Holt 系统迭代总架构图 · v8.0（PR #1–#71）</title>
+  <title>Holt 系统迭代总架构图 · v9.0（PR #1–#89）</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     * { box-sizing: border-box; }
@@ -316,7 +316,7 @@
     <header class="px-5 py-2.5 border-b border-[var(--border)] flex flex-col gap-2">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-4">
-          <h1 id="header-title" class="text-sm font-semibold m-0">Holt 系统迭代总架构图 · v8.0（PR #1–#71 · 2026-12-31）</h1>
+          <h1 id="header-title" class="text-sm font-semibold m-0">Holt 系统迭代总架构图 · v9.0（PR #1–#89 · 2027-01-01）</h1>
           <div id="legend-counts" class="flex flex-wrap items-center gap-3 text-xs font-medium"></div>
         </div>
         <span class="text-xs text-[var(--muted-foreground)]">点击版本号回溯 PR 演进 · 悬浮模块/连线看详情（英文附翻译） · 点击固定 · Esc 关闭</span>
@@ -597,7 +597,6 @@
         label: "v8.0 · M6 完结",
         prRange: "PR #66–#71",
         date: "2026-12-31",
-        isLatestPR: true,
         title: "Holt 系统迭代总架构图 · v8.0（PR #1–#71 · M1–M6 全部合入 main · 2026-12-31）",
         zoneTitle: "Holt Router 核心编排与双 Inbox 区（M1–M6 全部合入 main · 16 核心模块就绪 · 1,195/1,195 PASS）",
         summary: "M6 全面收官并合入 main（57bd5a2，1,195/1,195 PASS）：拆分落地 PR #66–#71，ForegroundLlm（原生 fetch + Prefix Prompt + SSE + 16 场景 E2E）与 ControlPlane 组合根正式转绿；仅余 4 个外围规划模块。",
@@ -619,6 +618,115 @@
           control: { status: "done", tag: "M6 #61–#71 已合" },
           evt: { status: "done", tag: "M6 #65, #69 已合" },
           llm: { status: "done", tag: "M6 #61, #66–#71" }
+        }
+      },
+      {
+        id: "v9.0",
+        label: "v9.0 · M7 定时唤醒",
+        prRange: "PR #1–#89",
+        date: "2027-01-01",
+        isLatestPR: true,
+        title: "Holt 系统迭代总架构图 · v9.0（PR #1–#89 · 2027-01-01）",
+        zoneTitle: "核心编排与双收件箱区（17 个模块已实现 · 1,272/1,272 包测试通过）",
+        summary: "M7 #81–#89 · 定时唤醒已实现，新增两表五索引和七个控制面端点。网页与唤醒分开消费。1,272/1,272 包测试通过。",
+        added: ["trigger"],
+        updated: ["contracts", "store", "control", "ingress", "inbox", "cmd"],
+        overrides: {
+          web: {
+            role: "网页工作台通过 ControlPlane（控制面）提交操作并接收实时事件。",
+            points: [
+              "三栏界面提供全局对话、任务卡看板和审批抽屉，支持主题切换与本地模拟。",
+              "ControlPlaneV1HttpClient（控制面第一版请求客户端）携带 Idempotency-Key（幂等键）提交聊天、卡消息和命令，202 Accepted（已收件）表示请求已受理。",
+              "SSE（服务器推送事件）流校验 TurnId（回合编号）和产物地址，遇到 409 RESYNC_REQUIRED（需要重新同步）时按指数退避重试。"
+            ],
+            schema: "EventStream（事件流） → decodeEvents（事件解码） → EventState（事件状态）"
+          },
+          orch: {
+            role: "网页请求由 BufferedRouterOrchestrator（缓冲路由编排器）校验后入箱。定时唤醒由调度器在结算时直接入箱。",
+            points: [
+              "适配层校验完整载荷，编排器复核 category（类别）、source（来源）和 correlationId（关联编号）。",
+              "IngressGuardRegistry（入口守卫注册表）按序执行守卫，校验失败或守卫异常时拒绝入箱。"
+            ],
+            schema: "三字段校验 → 安全守卫 → Ingress Inbox（入站持久化队列）"
+          },
+          trigger: {
+            status: "done", tag: "#84–85", meta: "定时调度与脚本门控 · #84–85、#87",
+            subs: ["按世界时调度 · 限量补发", "脚本门控 · 租约恢复"],
+            role: "按周期或指定时刻运行本地检查，满足条件才发出巡检唤醒。",
+            points: [
+              "UTC（协调世界时）五字段 Cron（周期计划）支持跳过、补最近一次或最多补十次。",
+              "CAS（条件原子更新）认领租约，同一触发器串行执行，过期结果不能入箱。",
+              "ScriptGate（脚本门控）仅运行注册程序，禁用命令解释器，超时终止子进程。",
+              "入箱与运行结算同事务提交，提交成功后通知专用消费者。"
+            ],
+            schema: "TriggerScheduler（触发调度器）\nstart（启动） → tick（调度一轮） → stop（停止）\nScheduledWake（定时唤醒）由 wakeId（唤醒编号）关联运行记录。"
+          },
+          contracts: {
+            tag: "#81–82、#86", meta: "公共契约与数据库初始化",
+            subs: ["公共契约、状态机与密钥脱敏 · 数据库结构升级至第九版"],
+            role: "定义触发器、运行记录和唤醒消息在各包间的交接格式。",
+            points: [
+              "TriggerSchedule（调度计划）要求周期和一次性时间二选一。",
+              "TriggerStorePort（触发器存储端口）扩展唤醒策略读取能力。",
+              "verifyTriggerSchema（触发结构校验）比对两表五索引的定义。"
+            ],
+            schema: "TriggerWrite（写入参数） → TriggerRecord（触发器记录）\nTriggerRunView（运行视图）含入箱状态与路由结果。"
+          },
+          store: {
+            tag: "第九版 #82–83", meta: "单库事务与持久化 · #82–83、#87",
+            subs: ["第九版新增触发器与运行记录，保留历史表和序列"],
+            role: "在 SQLite（嵌入式数据库）内持久化计划、租约和入箱关联。",
+            points: [
+              "按触发器和计划时间去重，推进游标与生成运行记录同时提交。",
+              "idx_trigger_running（运行中唯一索引）限制每个触发器只有一条在执行。",
+              "结算复核版本、尝试次数和租约，入箱失败时回滚。"
+            ],
+            schema: "triggers（触发器表） → trigger_runs（运行表）\ninbox_seq（入箱序号）关联 ingress_inbox（入站收件箱）。"
+          },
+          control: {
+            tag: "#86–87", meta: "触发器管理与运行时组合",
+            subs: ["原有十三个端点 + 触发器七端点", "授权重放 · 版本校验 · 有序停机"],
+            role: "管理触发器配置、运行历史和调度器生命周期。",
+            points: [
+              "按空间、所有者和脚本鉴权，巡检缺建卡权限时拒绝。",
+              "命中幂等记录先复核权限，首次写入才检查预期版本。",
+              "先启动唤醒消费者再启动调度器，停机时顺序相反。"
+            ],
+            schema: "/v1/triggers（触发器集合）\nupdate（更新）、pause（暂停）、resume（恢复）要求 expectedRevision（预期版本）。"
+          },
+          ingress: {
+            tag: "#81", meta: "定时唤醒适配",
+            subs: ["多源输入校验与转换", "定时唤醒标识与时间校验"],
+            role: "把调度器输出转换成统一的定时唤醒消息。",
+            points: [
+              "拒绝代理对象与访问器载荷，只读自有数据属性。",
+              "校验触发器编号、控制字符和非负安全整数时间戳。",
+              "默认以唤醒编号关联消息，冻结信封和唤醒内容。"
+            ],
+            schema: "ScheduledWakeAdapter（定时唤醒适配器）\nadapt（转换） → UnifiedWakeMessage（统一唤醒消息）"
+          },
+          inbox: {
+            tag: "#83、#87", meta: "分车道入站缓冲与恢复",
+            subs: ["网页与定时唤醒分开认领", "按空间恢复 · 保持车道互斥"],
+            role: "让网页请求和定时唤醒共用持久队列并独立恢复。",
+            points: [
+              "webOnly（仅网页）保留原有网页消费范围。",
+              "scheduledWakeSpaceId（定时唤醒空间编号）限定已关联的入箱记录。",
+              "待处理查询与恢复使用同一范围，未关联唤醒留在队列。"
+            ],
+            schema: "enqueueInTx（事务内入箱） → notifyPending（通知待处理消息）"
+          },
+          cmd: {
+            tag: "#38、#87", meta: "指令与定时唤醒处理",
+            subs: ["控制指令与唤醒独立处理", "提交前复核版本与巡检权限"],
+            role: "按持久化策略生成唤醒报告或投递巡检任务。",
+            points: [
+              "wakeOnly（仅唤醒）跳过全局过期扫描与回执重放。",
+              "guardTriggerRevision（触发器版本守卫）在提交事务内复核版本和授权。",
+              "停用或撤权后写拒绝回执，避免旧消息触发建卡。"
+            ],
+            schema: "wake_report（唤醒报告） / delivered（已投递） / rejected（已拒绝）"
+          }
         }
       }
     ];
@@ -1136,16 +1244,18 @@
     const headerTitle = document.getElementById("header-title");
     const legendCounts = document.getElementById("legend-counts");
 
-    let activeVersionId = "v8.0";
+    let activeVersionId = VERSIONS.at(-1).id;
     let nodeEls = {}, edgeEls = {};
     let pinnedKey = null, hoveredKey = null, hideTimer = null;
 
     function resolveNodeAtVersion(n, verIdx) {
+      let resolved = n;
       let status = n.status;
       let tag = n.tag;
       for (let i = 0; i <= verIdx; i++) {
         const ov = VERSIONS[i].overrides && VERSIONS[i].overrides[n.id];
         if (ov) {
+          resolved = { ...resolved, ...ov };
           if (ov.status) status = ov.status;
           if (ov.tag) tag = ov.tag;
         }
@@ -1153,7 +1263,7 @@
       const ver = VERSIONS[verIdx];
       const isNew = (ver.added || []).includes(n.id);
       const isUpdated = !isNew && (ver.updated || []).includes(n.id);
-      return { ...n, status, tag, isNew, isUpdated };
+      return { ...resolved, status, tag, isNew, isUpdated };
     }
 
     function resolveBadgeColor(b, verIdx) {
@@ -1484,10 +1594,25 @@
         badgeText: "数据流",
         badgeCls: "pop-badge-edge",
         subtitle: `${e.fromName} ${e.bidir ? "⇄" : "──►"} ${e.toName}`,
-        role: e.desc,
+        get role() {
+          if (activeVersionId === "v9.0") {
+            if (e.id === "e5") return "定时唤醒不经过网页编排器。ScheduledWakeAdapter（定时唤醒适配器）编码后，SqliteTriggerStore.settle（单事务结算）将唤醒消息直接写入 ingress_inbox（入站持久化队列），与运行结果原子提交。";
+            if (e.id === "e6") return "定时唤醒在结算事务中直接入箱。提交后，独立的 CardRoutingConsumer（唤醒专用路由消费者）以 wakeOnly（仅唤醒）模式按 scheduledWakeSpaceId（唤醒空间隔离）认领。M6 Web（网页）链路仍使用 webOnly（仅网页）隔离消费。";
+          }
+          return e.desc;
+        },
         points: null,
         schemaTitle: "传输数据结构",
-        schema: e.schema
+        get schema() {
+          if (e.id === "e4" && activeVersionId === "v9.0") {
+            return "ScheduledWake（定时唤醒）\nwakeId（唤醒编号）、triggerId（触发器编号）、eventSummary（事件摘要）、suggestedGoal（建议目标）、createdAt（创建时间）";
+          }
+          if (activeVersionId === "v9.0") {
+            if (e.id === "e5") return "ScheduledWakeAdapter（定时唤醒适配器） → UnifiedWakeMessage（统一唤醒消息）\nSqliteTriggerStore.settle（单事务结算） → ingress_inbox（入站持久化队列）";
+            if (e.id === "e6") return "ingress_inbox（入站持久化队列）\nwakeOnly（仅唤醒） → scheduledWakeSpaceId（唤醒空间隔离）\nwebOnly（仅网页） → M6 Web（网页）请求";
+          }
+          return e.schema;
+        }
       };
 
       pillG.addEventListener("mouseenter", evt => {

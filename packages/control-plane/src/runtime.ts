@@ -7,6 +7,7 @@ import { EventDispatcher, type DispatcherOptions } from "./event-dispatcher.js";
 import { fail } from "./errors.js";
 import { createLegacyReceiptSummarizer } from "./foreground-fetch.js";
 import type { CommandContext, ControlPlaneDomainPorts, ControlPlaneOptions } from "./ports.js";
+import { createTriggerRuntime, type RuntimeTriggerOptions } from "./trigger-runtime.js";
 import { createControlPlaneServer } from "./server.js";
 import { cardView, inboxView, domainVisible, createVisibility, report, scopeFor } from "./workspace.js";
 
@@ -93,6 +94,7 @@ export function createReceiptAdapters(store: HoltStateStore, llm: ForegroundLlmP
 export interface RuntimeOptions extends Omit<ControlPlaneOptions, "store" | "dispatcher" | "scheduleDrain"> {
   store?: HoltStateStore;
   dbFile?: string;
+  triggers?: RuntimeTriggerOptions;
   llm: ForegroundLlmPortV1;
   spaceId?: string;
   maxAttempts?: number;
@@ -100,20 +102,39 @@ export interface RuntimeOptions extends Omit<ControlPlaneOptions, "store" | "dis
   limits?: Pick<DispatcherOptions, "maxEvents" | "maxBytes" | "maxFrameBytes">;
 }
 
-export async function createControlPlaneRuntime(options: RuntimeOptions) {
+export interface ControlPlaneRuntime {
+  url: string;
+  store: HoltStateStore;
+  server: ReturnType<typeof createControlPlaneServer>;
+  dispatcher: EventDispatcher;
+  orchestrator: BufferedRouterOrchestrator<PreparedRoutePlan>;
+  bridge: EventBridge;
+  adapters: ReturnType<typeof createReceiptAdapters> | undefined;
+  readonly scheduler?: import("@holt/trigger-scheduler").TriggerScheduler;
+  submitReceipt(input: unknown): ReturnType<MailboxRelay["submit"]>;
+  close(): Promise<void>;
+}
+
+export async function createControlPlaneRuntime(options: RuntimeOptions): Promise<ControlPlaneRuntime> {
   const store = options.store ?? HoltStateStore.open(options.dbFile ?? fail("UNAVAILABLE"));
   const lock = new CoordinatorLock(String(store.db.prepare("PRAGMA database_list").get()!.file));
   let server: ReturnType<typeof createControlPlaneServer> | undefined;
   let orchestrator: BufferedRouterOrchestrator<PreparedRoutePlan> | undefined;
+  let wake: ReturnType<typeof createTriggerRuntime> | undefined;
   let pump: ReturnType<ReportPump["start"]> | undefined;
   let closing: Promise<void> | undefined;
   const pending = new Set<Promise<unknown>>();
   let stopping = false;
   async function shutdown() {
     stopping = true;
-    const http = server?.close();
+    const writes = Promise.allSettled([server?.close(), ...pending]);
     try {
-      const tasks = await Promise.allSettled([http, ...pending, orchestrator?.stop(), pump?.stop()]);
+      const tasks: PromiseSettledResult<unknown>[] = [];
+      if (wake) {
+        tasks.push(...await Promise.allSettled([wake.scheduler.stop()]));
+        tasks.push(...await Promise.allSettled([wake.wakeConsumer.stop()]));
+      }
+      tasks.push(...await Promise.allSettled([orchestrator?.stop(), pump?.stop()]), ...await writes);
       const failures = tasks.filter(t => t.status === "rejected");
       if (failures.length) throw new AggregateError(failures.map(t => t.reason), "Shutdown failed");
     }
@@ -156,11 +177,19 @@ export async function createControlPlaneRuntime(options: RuntimeOptions) {
     });
     const adapters = options.receipts && createReceiptAdapters(store, options.llm, options.receipts, dispatcher);
     await adapters?.relay.recoverReceived();
-    server = createControlPlaneServer({ ...config, dispatcher, scheduleDrain: () => stopping ? undefined : router.drain() });
+    if (options.triggers) wake = createTriggerRuntime(store, options.triggers);
+    server = createControlPlaneServer({ ...config, dispatcher,
+      ...(wake && { triggerAccess: wake.triggerAccess, now: wake.now }),
+      scheduleDrain: () => stopping ? undefined : router.drain() });
     await server.start();
     await router.start();
+    if (wake) {
+      await wake.wakeConsumer.start();
+      await wake.scheduler.start();
+    }
     pump = adapters?.reports.start();
     return { url: server.url, store, server, dispatcher, orchestrator: router, bridge, adapters, close,
+      ...(wake && { scheduler: wake.scheduler }),
       async submitReceipt(input: unknown) {
         if (stopping || !adapters) fail("UNAVAILABLE");
         const task = Promise.resolve().then(() => adapters.relay.submit(input));
@@ -169,3 +198,5 @@ export async function createControlPlaneRuntime(options: RuntimeOptions) {
       } };
   } catch (error) { await close(); throw error; }
 }
+
+export type ControlPlaneRuntimeOptions = RuntimeOptions;

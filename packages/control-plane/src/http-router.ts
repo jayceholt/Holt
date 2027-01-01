@@ -1,11 +1,14 @@
 import type { IncomingMessage } from "node:http";
 import type { ArchiveCardRequest, CardMessageRequest, ChatRequest, DecideApprovalRequest,
   NewAttemptRequest, PickRequest, ReassignCardRequest, RerouteRequest, StopCardRequest,
-  WithdrawRequest } from "@holt/contracts";
+  TriggerWrite, WithdrawRequest } from "@holt/contracts";
 import { isValidSegmentId } from "@holt/contracts";
 import { check, ControlPlaneFault, fail } from "./errors.js";
 
 const paths = {
+  triggers: "triggerCreate", "triggers/:id": "triggerDetail", "triggers/:id/runs": "triggerRuns",
+  "triggers/:id/update": "triggerUpdate", "triggers/:id/pause": "triggerPause",
+  "triggers/:id/resume": "triggerResume",
   chat: "chat", workspace: "workspace", events: "events",
   "cards/:id/messages": "messages", "messages/:id/withdraw": "withdraw",
   "messages/:id/reroute": "reroute", "disambiguations/:id/pick": "pick",
@@ -13,9 +16,15 @@ const paths = {
   "cards/:id/reassign": "reassign", "cards/:id/archive": "archive",
   "approvals/:id/decide": "decide", "mailbox/:id/ack": "ack",
 } as const;
-export type Operation = typeof paths[keyof typeof paths];
+export type Operation = "triggerList" | typeof paths[keyof typeof paths];
+
+type TriggerRevision = { readonly expectedRevision: number };
 
 interface Requests {
+  triggerCreate: TriggerWrite;
+  triggerUpdate: TriggerWrite & TriggerRevision;
+  triggerPause: TriggerRevision;
+  triggerResume: TriggerRevision;
   chat: ChatRequest;
   messages: CardMessageRequest;
   withdraw: WithdrawRequest;
@@ -35,19 +44,23 @@ export function route(req: IncomingMessage) {
   const parts = path.split("/");
   const [, version, resource, encoded, action] = parts;
   if (!path.startsWith("/") || version !== "v1") fail("NOT_FOUND");
-  const pattern = parts.length === 5 ? resource + "/:id/" + action : path.slice(4);
+  const pattern = resource === "triggers" && parts.length === 4 ? "triggers/:id" :
+    parts.length === 5 ? resource + "/:id/" + action : path.slice(4);
   if (!Object.hasOwn(paths, pattern)) fail("NOT_FOUND");
-  const op = paths[pattern as keyof typeof paths];
+  const op: Operation = pattern === "triggers" && req.method === "GET" ? "triggerList" : paths[pattern as keyof typeof paths];
   let id = "";
   if (encoded !== undefined) {
     try { id = decodeURIComponent(encoded); } catch { fail("INVALID_REQUEST"); }
     check(id.trim() && !/[\x00-\x1f\x7f/\\%]/.test(id) && ![".", ".."].includes(id.trim()));
-    if (resource === "cards") check(isValidSegmentId(id));
+    if (resource === "cards" || resource === "triggers") check(isValidSegmentId(id));
   }
-  if (req.method !== (op === "workspace" || op === "events" ? "GET" : "POST")) {
+  const read = op === "workspace" || op === "events" || op === "triggerList" ||
+    op === "triggerDetail" || op === "triggerRuns";
+  if (req.method !== (read ? "GET" : "POST")) {
     throw new ControlPlaneFault("INVALID_REQUEST", undefined, 405);
   }
-  return { op, id, canonicalPath: "/v1/" + pattern.replace(":id", () => encodeURIComponent(id)) };
+  if (resource === "triggers" && !read) check(!req.url!.includes("?"));
+  return { op, id, canonicalPath: "/v1/" + pattern.replace(":id", () => encodeURIComponent(id)) } as const;
 }
 
 type Body = Record<string, unknown>;
@@ -58,11 +71,27 @@ function fields(value: unknown, ...names: string[]): asserts value is Body {
 function text(v: unknown): v is string {
   return typeof v === "string" && !!v.trim() && !/[\0\p{Surrogate}]/u.test(v);
 }
-function segment(v: unknown) { return text(v) && isValidSegmentId(v); }
+function segment(v: unknown): v is string { return text(v) && isValidSegmentId(v); }
 function engine(v: unknown) { return v === "pi" || v === "codex" || v === "agy"; }
 
 function validate(op: keyof Requests, b: unknown): Body {
   fields(b, ...allowed[op]);
+  if (op === "triggerCreate" || op === "triggerUpdate") {
+    if (op === "triggerUpdate") check(Number.isSafeInteger(b.expectedRevision) && Number(b.expectedRevision) >= 1);
+    check(typeof b.enabled === "boolean" && segment(b.scriptGateCommand) && b.scriptGateCommand.length <= 64);
+    check(text(b.suggestedGoal) && !/\p{Cc}/u.test(b.suggestedGoal) && b.suggestedGoal.length <= 1024);
+    check((b.cron === undefined) !== (b.runAt === undefined));
+    if (b.cron !== undefined) check(text(b.cron));
+    else check(Number.isSafeInteger(b.runAt) && Number(b.runAt) >= 0 && Number(b.runAt) <= 8640000000000000);
+    fields(b.policy, "mode", "suppressActiveDuplicate");
+    check(b.policy.mode === "report" ? b.policy.suppressActiveDuplicate === undefined :
+      b.policy.mode === "inspection" && typeof b.policy.suppressActiveDuplicate === "boolean");
+    check(b.misfire === "skip" || b.misfire === "fire_once" || b.misfire === "catch_up");
+    if (b.catchUpLimit !== undefined) check(b.misfire === "catch_up"
+      ? Number.isInteger(b.catchUpLimit) && Number(b.catchUpLimit) >= 1 && Number(b.catchUpLimit) <= 10
+      : b.catchUpLimit === 1);
+    return b;
+  }
   if (op === "ack") return b;
   if (op === "chat" || op === "messages") {
     if (op === "chat") check(text(b.conversationKey) && (b.clientSessionId === undefined || segment(b.clientSessionId)));
@@ -87,7 +116,7 @@ function validate(op: keyof Requests, b: unknown): Body {
       if (b.decision === "edit_args") check(b.editedArgs && typeof b.editedArgs === "object" && !Array.isArray(b.editedArgs));
       else check((b.decision === "approve" || b.decision === "reject") && b.editedArgs === undefined);
       break;
-    case "withdraw": break;
+    case "triggerPause": case "triggerResume": case "withdraw": break;
     default:
       check(segment(b.expectedAttemptId) || (op !== "stop" && b.expectedAttemptId === null));
       if (op === "reassign") check(segment(b.nodeId) && engine(b.engine));
@@ -96,7 +125,10 @@ function validate(op: keyof Requests, b: unknown): Body {
   return b;
 }
 const card = ["expectedRevision", "expectedAttemptId"];
+const trigger = ["cron","runAt","enabled","scriptGateCommand","suggestedGoal","policy","misfire","catchUpLimit"];
 const allowed: Record<keyof Requests, string[]> = {
+  triggerCreate: trigger, triggerUpdate: [...trigger, "expectedRevision"],
+  triggerPause: ["expectedRevision"], triggerResume: ["expectedRevision"],
   ack: [], chat: ["conversationKey","clientSessionId","text","attachments"],
   messages: ["text","attachments"], withdraw: ["expectedRevision"], reroute: ["expectedRevision","targetCardId"],
   pick: ["expectedRevision","cardId"], newAttempt: [...card,"goal","engine"], stop: card,

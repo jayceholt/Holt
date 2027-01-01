@@ -1,4 +1,5 @@
 import { CONTROL_SCHEMA_NAME, CONTROL_SCHEMA_VERSION, installControlSchema, verifyControlSchema } from "./control-schema.js";
+import { TRIGGER_SCHEMA_NAME, TRIGGER_SCHEMA_VERSION, installTriggerSchema, verifyTriggerSchema } from "./trigger-schema.js";
 import {
   WORKER_SCHEMA_NAME, WORKER_SCHEMA_VERSION, installWorkerSchema,
   installWorkerContractChecks, verifyWorkerSchema,
@@ -442,6 +443,22 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
     ).run(CONTROL_SCHEMA_VERSION, CONTROL_SCHEMA_NAME, nowMs);
     if (db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(CONTROL_SCHEMA_VERSION)?.name !== CONTROL_SCHEMA_NAME) {
       throw new Error(`Unexpected schema migration at version ${CONTROL_SCHEMA_VERSION}`);
+    }
+
+    const checkV9 = db.prepare(
+      "SELECT CAST(name AS BLOB) = CAST(? AS BLOB) AS matches FROM schema_migrations WHERE version = ?",
+    );
+    const existingV9 = checkV9.get(TRIGGER_SCHEMA_NAME, TRIGGER_SCHEMA_VERSION);
+    if (existingV9 && existingV9.matches !== 1) {
+      throw new Error(`Unexpected schema migration at version ${TRIGGER_SCHEMA_VERSION}`);
+    }
+    installTriggerSchema(db);
+    verifyTriggerSchema(db);
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(TRIGGER_SCHEMA_VERSION, TRIGGER_SCHEMA_NAME, nowMs);
+    if (checkV9.get(TRIGGER_SCHEMA_NAME, TRIGGER_SCHEMA_VERSION)?.matches !== 1) {
+      throw new Error(`Unexpected schema migration at version ${TRIGGER_SCHEMA_VERSION}`);
     }
 
     const localNode: NodeDescriptor = {

@@ -14,7 +14,7 @@ import { RouterHandlerRegistry } from "./handler-registry.js";
 import { deriveIngressRoutingMeta, snapshotIngressMessage } from "./ingress-lane.js";
 import type { AnyRouterCategoryHandler, IngressGuard, RouterCategoryHandler } from "./types.js";
 
-export type CardRoutingScopeResolver = (message: UnifiedIngressMessage) => RoutingScope;
+export type CardRoutingScopeResolver = (message: UnifiedIngressMessage, inboxSeq?: number) => RoutingScope;
 export type CardRoutingConsumerState = "idle" | "starting" | "running" | "stopping" | "stopped" | "faulted";
 export interface CardRoutingConsumerRecovery {
   readonly recovered: IngressInboxRecoveryResult;
@@ -25,6 +25,7 @@ export interface CardRoutingConsumerRecovery {
 type Handlers = { [K in UnifiedIngressMessage["category"]]: RouterCategoryHandler<K, PreparedRoute> };
 type Committed = Extract<RoutingCommitResult, { kind: "committed" }>;
 export interface CardRoutingConsumerOptions {
+  wakeOnly?: boolean;
   handlers: Handlers | readonly AnyRouterCategoryHandler<PreparedRoute>[] | RouterHandlerRegistry<PreparedRoute>;
   ingressInbox: IngressInboxStore;
   routingCommit: RoutingCommitPort;
@@ -63,6 +64,7 @@ const GUARD_EVALUATE = IngressGuardRegistry.prototype.evaluate;
 const HANDLER_GET = RouterHandlerRegistry.prototype.get;
 
 export class CardRoutingConsumer {
+  private readonly wakeOnly: boolean;
   private readonly evaluateGuards: (message: UnifiedIngressMessage) => Promise<void>;
   private readonly controllers = new Set<AbortController>();
   private readonly categoryHandlers = new Map<UnifiedIngressMessage["category"], (message: UnifiedIngressMessage, context: IngressClaimContext) => Promise<PreparedRoute>>();
@@ -105,6 +107,7 @@ export class CardRoutingConsumer {
 
   constructor(input: CardRoutingConsumerOptions) {
     const opts = snapshot(input, "options", true);
+    this.wakeOnly = opts.wakeOnly === true;
     this.now = optionalFn<() => TimestampMs>(opts.now, "now") ?? Date.now;
     const resolveScope = optionalFn<CardRoutingScopeResolver>(opts.resolveScope, "resolveScope");
     if (!resolveScope) invalid("INVALID_CONFIG", "resolveScope");
@@ -181,11 +184,14 @@ export class CardRoutingConsumer {
       invalid("INVALID_CONFIG", "handlers");
     }
     for (const category of ["prompt", "command", "scheduled_wake"] as const) {
+      if (this.wakeOnly && category !== "scheduled_wake") continue;
       const handler = Reflect.apply(HANDLER_GET, handlerRegistry, [category]) as AnyRouterCategoryHandler<PreparedRoute> | undefined;
       if (!handler) invalid("INVALID_CONFIG", category);
       this.categoryHandlers.set(category, checkMethod(handler, "handle"));
     }
   }
+
+  notifyPending(): void { this.schedule(); }
 
   getState() { return this.state; }
 
@@ -217,8 +223,8 @@ export class CardRoutingConsumer {
     const recovered = this.inboxRecover(now, {
       olderThanMs: this.recoveryOlderThanMs, maxAttempts: this.maxAttempts,
     });
-    const expiredEvents = this.expireBatch(now, this.expiryBatchLimit);
-    const events = this.listUndelivered(Number.MAX_SAFE_INTEGER);
+    const expiredEvents = this.wakeOnly ? [] : this.expireBatch(now, this.expiryBatchLimit);
+    const events = this.wakeOnly ? [] : this.listUndelivered(Number.MAX_SAFE_INTEGER);
     let replayed = 0;
     for (const event of events) {
       if (this.state !== "starting") break;
@@ -228,7 +234,7 @@ export class CardRoutingConsumer {
       this.state = "running";
       this.timer = setInterval(() => {
         this.schedule();
-        if (!this.sweep && this.state === "running") {
+        if (!this.wakeOnly && !this.sweep && this.state === "running") {
           const token = Symbol("sweep");
           this.sweep = Promise.resolve().then(() => this.taskContext.run(token, () => this.expire()))
             .catch(error => this.fail(error))
@@ -239,8 +245,10 @@ export class CardRoutingConsumer {
         }
       }, this.expirySweepIntervalMs);
       this.timer.unref();
-      this.schedule();
+      if (this.wakeOnly) this.pump();
+      else this.schedule();
     }
+    if (this.wakeOnly && this.state !== "running") throw this.fault ?? closed();
     return { recovered, expiredEvents, replayed };
   }
 
@@ -332,7 +340,7 @@ export class CardRoutingConsumer {
       const meta = deriveIngressRoutingMeta(message);
       if (message.category !== record.category || meta.sourceEventId !== record.sourceEventId ||
           meta.priority !== record.priority || meta.laneKey !== record.laneKey) invalid("INVALID_MESSAGE", "claim");
-      scope = this.resolveScope(message);
+      scope = this.wakeOnly ? this.resolveScope(message, record.inboxSeq) : this.resolveScope(message);
       prepared = await this.categoryHandlers.get(message.category)!(message, claimContext(record, controller.signal));
     } catch (cause) {
       if (controller.signal.aborted) return;

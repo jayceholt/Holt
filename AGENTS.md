@@ -1,4 +1,4 @@
-﻿# Holt 仓库地图
+# Holt 仓库地图
 
 ## 常用命令
 
@@ -21,7 +21,7 @@
 
 | 层 | 包 | 生产依赖 |
 |---|---|---|
-| 3 | control-plane | approval-gate、contracts、ingress-adapter、router、mailbox-relay、state-store |
+| 3 | control-plane | approval-gate、contracts、ingress-adapter、router、mailbox-relay、state-store、trigger-scheduler |
 | 2 | router | contracts、ingress-adapter |
 | 2 | state-store | contracts、bootstrap |
 | 1 | approval-gate | contracts |
@@ -30,6 +30,7 @@
 | 1 | ingress-adapter | contracts |
 | 1 | mailbox-relay | contracts |
 | 1 | task-coordinator | contracts |
+| 1 | trigger-scheduler | contracts |
 | 1 | web | contracts |
 | 1 | web-mvp | contracts |
 | 0 | contracts | 无 |

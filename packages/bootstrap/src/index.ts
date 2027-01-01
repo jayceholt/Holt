@@ -14,3 +14,4 @@ export * from "./task-coordinator-schema.js";
 export * from "./approval-schema.js";
 export * from "./worker-schema.js";
 export * from "./control-schema.js";
+export * from "./trigger-schema.js";

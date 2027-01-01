@@ -32,7 +32,18 @@ export interface ControlPlaneDomainPorts {
   reassign?: Command<ReassignCardRequest>;
   decide?(ctx: CommandContext, request: DecideApprovalRequest & { decidedBy: string; decidedAt: number }): ApprovalResolutionV1;
 }
+export interface TriggerAccess {
+  readonly spaceId: string;
+  authorize(actor: Principal, operation: "read" | "write", gateId?: string): boolean;
+  hasGate(gateId: string): boolean;
+  /** Inspection writes and replays are denied when this callback is absent. */
+  canCreateInspectionCard?(actor: Principal): boolean;
+}
+
 export interface ControlPlaneOptions {
+  triggerAccess?: TriggerAccess;
+  /** Clock for trigger scheduling and trigger timestamps only. */
+  now?: () => number;
   requireApprovalGate?: boolean;
   approvalGate?: import("@holt/approval-gate").ApprovalGateManager;
   store: HoltStateStore;

@@ -9,6 +9,7 @@ import { computeCommandRequestHash, inImmediateTx, SqliteCardRoutingTxBridge } f
 import { check, fail } from "./errors.js";
 import type { Command } from "./http-router.js";
 import type { CommandContext, ControlPlaneDomainPorts, ControlPlaneOptions, Principal } from "./ports.js";
+import { writeTrigger, authorizeTriggerReplay } from "./trigger-http.js";
 import { EventBridge } from "./event-bridge.js";
 import { attemptView, cardView, inboxView, report, scopeFor, visible, mayCreate } from "./workspace.js";
 
@@ -128,6 +129,8 @@ function apply(options: ControlPlaneOptions, ctx: CommandContext, key: string, c
   const { domain } = options;
   const { op, body } = command;
   switch (op) {
+    case "triggerCreate": case "triggerUpdate": case "triggerPause": case "triggerResume":
+      return writeTrigger(options, ctx, command);
     case "chat":
     case "messages":
       if (id) available(options, principal, id);
@@ -241,7 +244,9 @@ export async function execute(options: ControlPlaneOptions, principal: Principal
         const original = store.ingressInbox.getBySeq(seq) ?? fail("NOT_FOUND");
         if ((original.payload.envelope as InboundEnvelope)?.senderId !== principal.principalId) fail("FORBIDDEN");
       };
-      if ("accepted" in result) {
+      if ("triggerId" in result) {
+        authorizeTriggerReplay(options, principal, result);
+      } else if ("accepted" in result) {
         requireSender(result.inboxSeq);
         if (route.id) requireCard(route.id);
       } else if ("posted" in result) {
