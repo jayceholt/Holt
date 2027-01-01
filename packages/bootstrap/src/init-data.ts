@@ -1,3 +1,4 @@
+import { FEISHU_SCHEMA_NAME, FEISHU_SCHEMA_VERSION, installFeishuSchema, verifyFeishuSchema } from "./feishu-schema.js";
 import { CONTROL_SCHEMA_NAME, CONTROL_SCHEMA_VERSION, installControlSchema, verifyControlSchema } from "./control-schema.js";
 import {
   WORKER_SCHEMA_NAME, WORKER_SCHEMA_VERSION, installWorkerSchema,
@@ -442,6 +443,19 @@ export function initDataDir(overrideRoot?: string): InitDataResult {
     ).run(CONTROL_SCHEMA_VERSION, CONTROL_SCHEMA_NAME, nowMs);
     if (db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(CONTROL_SCHEMA_VERSION)?.name !== CONTROL_SCHEMA_NAME) {
       throw new Error(`Unexpected schema migration at version ${CONTROL_SCHEMA_VERSION}`);
+    }
+
+    const existingV9 = db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(FEISHU_SCHEMA_VERSION);
+    if (existingV9 && existingV9.name !== FEISHU_SCHEMA_NAME) {
+      throw new Error(`Unexpected schema migration at version ${FEISHU_SCHEMA_VERSION}`);
+    }
+    installFeishuSchema(db);
+    verifyFeishuSchema(db);
+    db.prepare(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING",
+    ).run(FEISHU_SCHEMA_VERSION, FEISHU_SCHEMA_NAME, nowMs);
+    if (db.prepare("SELECT name FROM schema_migrations WHERE version = ?").get(FEISHU_SCHEMA_VERSION)?.name !== FEISHU_SCHEMA_NAME) {
+      throw new Error(`Unexpected schema migration at version ${FEISHU_SCHEMA_VERSION}`);
     }
 
     const localNode: NodeDescriptor = {

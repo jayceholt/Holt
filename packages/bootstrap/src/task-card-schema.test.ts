@@ -49,6 +49,7 @@ test("fresh v3 tables are strict and migrations are idempotent", t => {
   assert.deepEqual(rows.map(r => [r.version, r.name]), [
     [1, "phase0_initial_schema"], [2, "ingress_inbox_schema"], [3, "task_card_inbox_schema"],
     [4, "card_routing_schema"], [5, "task_coordinator_schema"], [6, "approval_gate_v1"], [7, "worker_runtime_v1"], [8, "control_plane_v1"],
+    [9, "feishu_bot_v1"],
   ]);
   assert.equal(db.prepare(`SELECT count(*) AS n FROM pragma_table_list
     WHERE name IN ('task_cards','task_attempts','card_inbox') AND strict=1`).get()?.n, 3);
