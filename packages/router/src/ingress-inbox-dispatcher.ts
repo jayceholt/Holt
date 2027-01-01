@@ -1,5 +1,5 @@
 import { claimContext, type IngressClaimContext, type IngressCompletionPort, type CommittedBatch } from "./ingress-completion.js";
-import type { ControlEventSink } from "@holt/contracts";
+import { allowedForegroundSources, type IngressSourceFilter, type ControlEventSink } from "@holt/contracts";
 import { hasCardDeliveryPlanKind, isCardDeliveryPlanOutcome } from "./card-delivery-plan.js";
 import type { CardDeliveryPlanOutcome, CardPostedOutcome } from "./ports.js";
 import { validateCardDeliveryPlan, type IngressCardHandoffPort } from "@holt/contracts";
@@ -56,6 +56,7 @@ export interface IngressInboxDispatcherOptions<TResult = unknown> {
    */
   readonly recoveryOlderThanMs?: number;
   readonly webOnly?: boolean;
+  readonly foregroundSources?: IngressSourceFilter["foregroundSources"];
   readonly recoverOnStart?: boolean;
   readonly externalPollIntervalMs?: number;
   readonly onProcessed?: (record: IngressInboxRecord, result: ProcessedResult<TResult>) => void | Promise<void>;
@@ -161,7 +162,7 @@ export class IngressInboxDispatcher<TResult = unknown> {
   private readonly onCommitted?: IngressInboxDispatcherOptions<TResult>["onCommitted"];
   private readonly eventSink?: ControlEventSink;
   private readonly cardHandoff: IngressCardHandoffPort | undefined;
-  private readonly filter: { webOnly?: boolean };
+  private readonly filter: IngressSourceFilter;
   private readonly store: IngressInboxStore;
   private readonly dispatch: IngressInboxDispatcherOptions<TResult>["dispatch"];
   private readonly onProcessed: IngressInboxDispatcherOptions<TResult>["onProcessed"];
@@ -204,7 +205,10 @@ export class IngressInboxDispatcher<TResult = unknown> {
     if (sink !== undefined) this.eventSink = validateStore(sink, ["publish"]);
     const handoff = option("cardHandoff");
     if (handoff !== undefined) this.cardHandoff = validateStore(handoff, ["commit"]);
-    this.filter = option("webOnly") === true ? { webOnly: true } : {};
+    const sources = option("foregroundSources");
+    const webOnly = option("webOnly") === true;
+    this.filter = sources === undefined ? (webOnly ? { webOnly } : {}) :
+      { foregroundSources: Object.freeze(allowedForegroundSources({ foregroundSources: sources, webOnly })) };
     this.store = validateStore(option("store"));
     this.dispatch = callable(option("dispatch"));
     const now = option("now");
@@ -445,6 +449,21 @@ export class IngressInboxDispatcher<TResult = unknown> {
     try {
       replayed = snapshotIngressMessage(record.payload);
       const meta = deriveIngressRoutingMeta(replayed);
+      if (this.filter.foregroundSources) {
+        if (replayed.category !== "prompt" || !this.filter.foregroundSources.some(rule =>
+          rule.source === replayed.source && rule.channel === replayed.envelope.channel)) {
+          throw new Error("Unexpected foreground source");
+        }
+        if (replayed.source === "feishu_prompt") {
+          const auth = (replayed as typeof replayed & { auth?: unknown }).auth;
+          const sender = replayed.envelope.senderId;
+          if (!isPlainRecord(auth) || typeof sender !== "string" || !sender.trim() || auth.principalId !== sender ||
+              typeof auth.actorId !== "string" || !auth.actorId.trim() || !Array.isArray(auth.scopes) ||
+              !auth.scopes.every(scope => typeof scope === "string" && scope.trim())) {
+            throw new Error("Invalid Feishu principal");
+          }
+        }
+      }
       if (replayed.category !== category || meta.sourceEventId !== sourceEventId ||
           meta.laneKey !== laneKey || meta.priority !== priority) {
         throw new Error("Routing metadata mismatch");

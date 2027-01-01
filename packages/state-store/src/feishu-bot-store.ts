@@ -1,3 +1,4 @@
+import { FeishuBindings } from "./feishu-bindings.js";
 import type { DatabaseSync } from "node:sqlite";
 import { integer, nonblank } from "./control-json.js";
 import { parseJson, sqliteText } from "./sqlite.js";
@@ -37,8 +38,9 @@ function deadline(now: number, duration: number): number {
   return now + duration;
 }
 
-export class SqliteFeishuBotStore {
-  constructor(private readonly db: DatabaseSync) {
+export class SqliteFeishuBotStore extends FeishuBindings {
+  constructor(db: DatabaseSync) {
+    super(db);
     registerDbOwner(this, db);
   }
 

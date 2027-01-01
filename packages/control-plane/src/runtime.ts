@@ -1,3 +1,5 @@
+import { foregroundSources, webForegroundSources, type ForegroundSourceRule } from "@holt/contracts";
+import { foregroundSourceSql } from "@holt/state-store";
 import type { ForegroundLlmPortV1, LifecycleCommand, PreparedRoutePlan, ReceiptReadyEvent } from "@holt/contracts";
 import { MailboxRelay, ReportPump, type IntakePorts } from "@holt/mailbox-relay";
 import { BufferedRouterOrchestrator, createForegroundHandler } from "@holt/router";
@@ -10,9 +12,10 @@ import type { CommandContext, ControlPlaneDomainPorts, ControlPlaneOptions } fro
 import { createControlPlaneServer } from "./server.js";
 import { cardView, inboxView, domainVisible, createVisibility, report, scopeFor } from "./workspace.js";
 
-export function repairExhaustedForegroundTurns(store: HoltStateStore, now = Date.now()) {
+export function repairExhaustedForegroundTurns(store: HoltStateStore, now = Date.now(),
+  sources: readonly ForegroundSourceRule[] = webForegroundSources) {
   const rows = store.db.prepare(`SELECT inbox_seq,attempts FROM ingress_inbox i WHERE status='failed'
-    AND category='prompt' AND json_extract(payload_json,'$.envelope.channel')='web_client' AND json_extract(payload_json,'$.source')='web_prompt'
+    ${foregroundSourceSql({ foregroundSources: sources })}
     AND NOT EXISTS (SELECT 1 FROM control_turn_results r WHERE r.inbox_seq=i.inbox_seq)`).all();
   for (const row of rows) store.controlResults.recordResult({
     inboxSeq: Number(row.inbox_seq), claimNo: Number(row.attempts), now,
@@ -96,8 +99,18 @@ export interface RuntimeOptions extends Omit<ControlPlaneOptions, "store" | "dis
   llm: ForegroundLlmPortV1;
   spaceId?: string;
   maxAttempts?: number;
+  allowFeishuForeground?: boolean;
   receipts?: ReceiptPorts;
   limits?: Pick<DispatcherOptions, "maxEvents" | "maxBytes" | "maxFrameBytes">;
+}
+
+export function prepareForegroundInbox(store: HoltStateStore, now: number,
+  options: Pick<RuntimeOptions, "allowFeishuForeground" | "maxAttempts">) {
+  const sources = options.allowFeishuForeground === true ? foregroundSources : webForegroundSources;
+  const inbox = new SqliteIngressInboxStore(store.db, { foregroundSources: sources });
+  inbox.recoverProcessing(now, { maxAttempts: options.maxAttempts });
+  repairExhaustedForegroundTurns(store, now, sources);
+  return { store: inbox, foregroundSources: sources };
 }
 
 export async function createControlPlaneRuntime(options: RuntimeOptions) {
@@ -127,9 +140,7 @@ export async function createControlPlaneRuntime(options: RuntimeOptions) {
       createVisibility: (actor, seq, id) => createVisibility(config, actor, seq, id),
       canAccessCard: (actor, id) => domainVisible(config, actor, id) });
     const now = Date.now();
-    const inbox = new SqliteIngressInboxStore(store.db, { webOnly: true });
-    inbox.recoverProcessing(now, { maxAttempts: options.maxAttempts });
-    repairExhaustedForegroundTurns(store, now);
+    const foreground = prepareForegroundInbox(store, now, options);
     while (store.cardRouting.expireBatch(now).length === 100) { /* drain batches */ }
     try { await options.approvalGate?.recoverLocked(store.approvals, store.approvalExecution, lock.owns); }
     catch (error) {
@@ -142,7 +153,7 @@ export async function createControlPlaneRuntime(options: RuntimeOptions) {
       canAccessCard: (actor, id) => domainVisible(config, actor, id)
         && !options.domain?.isArchived?.(id) });
     const router = orchestrator = new BufferedRouterOrchestrator<PreparedRoutePlan>({
-      store: inbox, webOnly: true, completion: store.ingressCompletion, recoverOnStart: false,
+      ...foreground, completion: store.ingressCompletion, recoverOnStart: false,
       maxAttempts: options.maxAttempts, handlers: [handler],
       onCommitted(record, batch) {
         bridge.committed(() => {

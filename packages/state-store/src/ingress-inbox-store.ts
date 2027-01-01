@@ -1,6 +1,7 @@
 import { registerDbOwner, requireTransaction } from "./transaction.js";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  allowedForegroundSources, type IngressSourceFilter,
   validateIngressInboxEnqueueInput,
   type IngressInboxClaimOptions,
   type IngressInboxEnqueueInput,
@@ -71,11 +72,17 @@ function toRecord(row: Record<string, unknown>): IngressInboxRecord {
   }
 }
 
-const webFilter = `AND category='prompt' AND json_extract(payload_json,'$.source')='web_prompt'
-  AND json_extract(payload_json,'$.envelope.channel')='web_client'`;
+export function foregroundSourceSql(...filters: IngressSourceFilter[]): string {
+  if (!filters.some(f => f.webOnly || f.foregroundSources !== undefined || f.allowedSources !== undefined)) return "";
+  // Only interpolate canonical literals from contracts, never caller-supplied strings.
+  const clauses = allowedForegroundSources(...filters).map(rule =>
+    `(category='${rule.category}' AND json_extract(payload_json,'$.source')='${rule.source}'
+      AND json_extract(payload_json,'$.envelope.channel')='${rule.channel}')`);
+  return `AND (${clauses.join(" OR ") || "0"})`;
+}
 
 export class SqliteIngressInboxStore implements IngressInboxStore {
-  constructor(private readonly db: DatabaseSync, private readonly filter: { webOnly?: boolean } = {}) {
+  constructor(private readonly db: DatabaseSync, private readonly filter: IngressSourceFilter = {}) {
     registerDbOwner(this, db);
   }
 
@@ -131,7 +138,7 @@ export class SqliteIngressInboxStore implements IngressInboxStore {
     return inImmediateTx(this.db, () => {
       const candidate = this.db.prepare(`
         SELECT ${columns} FROM ingress_inbox AS p
-        WHERE p.status = 'pending' ${options.webOnly || this.filter.webOnly ? webFilter : ''}
+        WHERE p.status = 'pending' ${foregroundSourceSql(this.filter, options)}
           AND (? IS NULL OR p.priority = ?)
           AND NOT EXISTS (SELECT 1 FROM json_each(?) AS e WHERE e.value = p.lane_key)
           AND NOT EXISTS (SELECT 1 FROM ingress_inbox AS a
@@ -199,7 +206,7 @@ export class SqliteIngressInboxStore implements IngressInboxStore {
     return inImmediateTx(this.db, () => {
       const candidates = this.db.prepare(`
         SELECT ${columns} FROM ingress_inbox
-        WHERE status = 'processing' AND (? = 0 OR updated_at <= ?) ${options?.webOnly || this.filter.webOnly ? webFilter : ""}
+        WHERE status = 'processing' AND (? = 0 OR updated_at <= ?) ${foregroundSourceSql(this.filter, options ?? {})}
       `).all(olderThanMs, cutoff);
       for (const candidate of candidates) {
         toRecord(candidate);
@@ -209,7 +216,7 @@ export class SqliteIngressInboxStore implements IngressInboxStore {
         SET status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'pending' END,
             last_error = CASE WHEN attempts >= ? THEN 'Recovered crash-loop exceeded max attempts' ELSE NULL END,
             updated_at = CASE WHEN ? >= updated_at THEN ? ELSE updated_at END
-        WHERE status = 'processing' AND (? = 0 OR updated_at <= ?) ${options?.webOnly || this.filter.webOnly ? webFilter : ""}
+        WHERE status = 'processing' AND (? = 0 OR updated_at <= ?) ${foregroundSourceSql(this.filter, options ?? {})}
         RETURNING status
       `).all(maxAttempts, maxAttempts, nowMs, nowMs, olderThanMs, cutoff);
       const failed = rows.filter(row => row.status === "failed").length;
@@ -236,10 +243,10 @@ export class SqliteIngressInboxStore implements IngressInboxStore {
     `).all(laneKey, filter, filter, limit ?? -1).map(toRecord);
   }
 
-  listPending(limit?: number, options?: { webOnly?: boolean }) {
+  listPending(limit?: number, options?: IngressSourceFilter) {
     if (limit !== undefined) positive(limit);
     return this.db.prepare(`
-      SELECT ${columns} FROM ingress_inbox WHERE status = 'pending' ${options?.webOnly || this.filter.webOnly ? webFilter : ""}
+      SELECT ${columns} FROM ingress_inbox WHERE status = 'pending' ${foregroundSourceSql(this.filter, options ?? {})}
       ORDER BY priority ASC, inbox_seq ASC LIMIT ?
     `).all(limit ?? -1).map(toRecord);
   }
