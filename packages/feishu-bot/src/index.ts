@@ -3,3 +3,8 @@ export { verifyFeishuRequest, decryptFeishuEnvelope, decodeFeishuWebhookBody } f
 export * from "./actions.js";
 export * from "./events.js";
 export * from "./webhook.js";
+export * from "./control-client.js";
+export { TenantTokenProvider, type TenantTokenOptions } from "./tenant-token.js";
+export * from "./feishu-client.js";
+export * from "./delivery.js";
+export * from "./job-worker.js";
