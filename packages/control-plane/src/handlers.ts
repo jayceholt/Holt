@@ -3,14 +3,16 @@ import { createHash } from "node:crypto";
 import { types } from "node:util";
 import type { ControlEventInput, CardMessageId, CardMessageRequest, ChatRequest, CommandResult, PickRequest, InboundEnvelope,
   IngressAccepted, PostedResult, RerouteResult } from "@holt/contracts";
-import { normalizeWebPrompt } from "@holt/ingress-adapter";
+import type { FeishuAuthPrincipal } from "./feishu-auth.js";
+import { normalizeFeishuPrompt, normalizeWebPrompt, IngressAdaptationError, type FeishuIngressRequest,
+  type UnifiedPromptMessage } from "@holt/ingress-adapter";
 import { checkCardDuplicate, deriveIngressRoutingMeta } from "@holt/router";
-import { computeCommandRequestHash, inImmediateTx, SqliteCardRoutingTxBridge } from "@holt/state-store";
+import { computeCommandRequestHash, inImmediateTx, SqliteFeishuBotStore, SqliteCardRoutingTxBridge } from "@holt/state-store";
 import { check, fail } from "./errors.js";
 import type { Command } from "./http-router.js";
 import type { CommandContext, ControlPlaneDomainPorts, ControlPlaneOptions, Principal } from "./ports.js";
 import { EventBridge } from "./event-bridge.js";
-import { attemptView, cardView, inboxView, report, scopeFor, visible, mayCreate } from "./workspace.js";
+import { attemptView, cardView, inboxView, report, scopeFor, turnVisible, visible, mayCreate } from "./workspace.js";
 
 type SavedPick = { choiceId: string; posted: PostedResult };
 
@@ -26,14 +28,63 @@ function available(options: ControlPlaneOptions, principal: Principal, id: strin
 }
 
 function enqueue(ctx: CommandContext, key: string, body: ChatRequest | CardMessageRequest): IngressAccepted {
-  const { store, principal, now, id } = ctx;
+  const { principal, now, id } = ctx;
   const messageId = createHash("sha256").update(JSON.stringify([principal.actorId, key])).digest("hex");
-  let payload, meta;
+  let payload;
   try {
     payload = normalizeWebPrompt({ ...body, messageId, attachments: body.attachments?.slice(),
       ...(id ? { explicitCardId: id } : {}) }, principal.principalId, now);
+  } catch { fail("INVALID_REQUEST"); }
+  return persistPrompt(ctx, payload);
+}
+
+function authorizeChat(principal: Principal, chatId: string) {
+  const { feishu } = principal as Partial<FeishuAuthPrincipal>;
+  if (!feishu || (feishu.allowedChatIds && !feishu.allowedChatIds.includes(chatId))) fail("FORBIDDEN");
+  return feishu;
+}
+
+function enqueueFeishu(ctx: CommandContext, body: FeishuIngressRequest): IngressAccepted {
+  const { store, principal, now } = ctx;
+  const { chatId, messageId, threadId } = body;
+  const { scope, appId, tenantKey, openId } = authorizeChat(principal, chatId);
+  const bot = new SqliteFeishuBotStore(store.db);
+  function lookup(id?: string) {
+    const binding = id === undefined ? undefined : bot.findMessage(scope, id);
+    if (binding && binding.chatId !== chatId) fail("INVALID_REQUEST");
+    return binding;
+  }
+  const reply = lookup(body.replyToMessageId);
+  const root = lookup(body.rootMessageId);
+  const thread = threadId === undefined ? undefined : bot.findThread(scope, chatId, threadId);
+  const matched = [reply, root, thread].filter(b => b !== undefined);
+  const prior = matched[0];
+  if (matched.some(b => b.conversationKey !== prior!.conversationKey) ||
+      (threadId && matched.some(b => b.threadId && b.threadId !== threadId))) fail("INVALID_REQUEST");
+  const threadKey = threadId ?? body.rootMessageId ?? messageId;
+  const conversationKey = prior?.conversationKey ?? "fs-" + createHash("sha256")
+    .update(JSON.stringify([appId, tenantKey, chatId, threadKey])).digest("hex");
+  const rootMessageId = prior?.rootMessageId ?? body.rootMessageId ?? messageId;
+  let prompt;
+  try {
+    prompt = normalizeFeishuPrompt(body, { senderId: principal.principalId, conversationKey, receivedAt: now, openId });
+  } catch (error) {
+    if (error instanceof IngressAdaptationError) fail("INVALID_REQUEST");
+    throw error;
+  }
+  const accepted = persistPrompt(ctx, prompt);
+  bot.bindTurnInTx({ scope, messageId, chatId, threadId: threadId ?? prior?.threadId ?? null, rootMessageId, conversationKey,
+    inboxSeq: accepted.inboxSeq, turnId: accepted.turnId, now });
+  return accepted;
+}
+
+function persistPrompt({ store, principal, now }: CommandContext, payload: UnifiedPromptMessage): IngressAccepted {
+  let meta;
+  try {
     meta = deriveIngressRoutingMeta(payload);
   } catch { fail("INVALID_REQUEST"); }
+  if (payload.envelope.channel === "feishu" && store.ingressInbox.getBySourceEventId(meta.sourceEventId))
+    fail("IDEMPOTENCY_CONFLICT");
   const { record, deduplicated } = store.ingressInbox.enqueueInTx({
     ...meta, category: "prompt", payload: { ...payload, auth: { principalId: principal.principalId, actorId: principal.actorId, scopes: [...principal.scopes] } }, createdAt: now,
   });
@@ -53,6 +104,7 @@ function pick(options: ControlPlaneOptions, ctx: CommandContext, body: PickReque
     fail("NOT_FOUND");
   }
   const { inboxSeq, result } = choice;
+  if (!turnVisible(options, principal, inboxSeq)) fail("FORBIDDEN");
   const original = store.ingressInbox.getBySeq(inboxSeq)!;
   const envelope = original.payload.envelope as InboundEnvelope;
   if (original.category !== "prompt" || envelope?.senderId !== principal.principalId) fail("FORBIDDEN");
@@ -128,6 +180,7 @@ function apply(options: ControlPlaneOptions, ctx: CommandContext, key: string, c
   const { domain } = options;
   const { op, body } = command;
   switch (op) {
+    case "feishu": return enqueueFeishu(ctx, body);
     case "chat":
     case "messages":
       if (id) available(options, principal, id);
@@ -204,6 +257,10 @@ export async function execute(options: ControlPlaneOptions, principal: Principal
   catch { fail("INVALID_REQUEST"); }
   let preparedDecision: ControlPlaneDomainPorts["decide"];
   let afterCommit: (() => Promise<void>) | undefined;
+  if (command.op === "decide" && (principal as Partial<FeishuAuthPrincipal>).feishu?.allowedChatIds) {
+    const approval = store.approvals.get(route.id);
+    if (approval && !visible(options, principal, approval.taskId)) fail("FORBIDDEN");
+  }
   if (command.op === "decide" && options.approvalGate) {
     const prepared = await options.approvalGate.prepareDecision({
       authenticatedActorId: principal.actorId,
@@ -242,11 +299,13 @@ export async function execute(options: ControlPlaneOptions, principal: Principal
         if ((original.payload.envelope as InboundEnvelope)?.senderId !== principal.principalId) fail("FORBIDDEN");
       };
       if ("accepted" in result) {
+        if (command.op === "feishu") authorizeChat(principal, command.body.chatId);
         requireSender(result.inboxSeq);
         if (route.id) requireCard(route.id);
       } else if ("posted" in result) {
         requireCard(result.posted.cardId);
         const message = store.cardInbox.getVersioned(Number(result.posted.messageId)) ?? fail("NOT_FOUND");
+        if (!turnVisible(options, principal, message.record.ingressSeq)) fail("FORBIDDEN");
         requireSender(message.record.ingressSeq);
       } else if ("approvalId" in result) {
         if (!preparedDecision && (options.requireApprovalGate || !options.domain?.decide)) fail("FORBIDDEN");

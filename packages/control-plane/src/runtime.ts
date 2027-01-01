@@ -114,6 +114,8 @@ export function prepareForegroundInbox(store: HoltStateStore, now: number,
 }
 
 export async function createControlPlaneRuntime(options: RuntimeOptions) {
+  if (options.feishuAuth && options.allowFeishuForeground === false)
+    throw new Error("feishuAuth requires allowFeishuForeground");
   const store = options.store ?? HoltStateStore.open(options.dbFile ?? fail("UNAVAILABLE"));
   const lock = new CoordinatorLock(String(store.db.prepare("PRAGMA database_list").get()!.file));
   let server: ReturnType<typeof createControlPlaneServer> | undefined;
@@ -140,7 +142,8 @@ export async function createControlPlaneRuntime(options: RuntimeOptions) {
       createVisibility: (actor, seq, id) => createVisibility(config, actor, seq, id),
       canAccessCard: (actor, id) => domainVisible(config, actor, id) });
     const now = Date.now();
-    const foreground = prepareForegroundInbox(store, now, options);
+    const foreground = prepareForegroundInbox(store, now, { ...options,
+      allowFeishuForeground: options.allowFeishuForeground ?? !!options.feishuAuth });
     while (store.cardRouting.expireBatch(now).length === 100) { /* drain batches */ }
     try { await options.approvalGate?.recoverLocked(store.approvals, store.approvalExecution, lock.owns); }
     catch (error) {

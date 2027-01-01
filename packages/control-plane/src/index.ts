@@ -1,3 +1,4 @@
+export * from "./feishu-auth.js";
 export * from "./ports.js";
 export * from "./server.js";
 export { ControlPlaneFault } from "./errors.js";

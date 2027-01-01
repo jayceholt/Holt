@@ -6,7 +6,7 @@ import { isValidSegmentId } from "@holt/contracts";
 import { check, ControlPlaneFault, fail } from "./errors.js";
 
 const paths = {
-  chat: "chat", workspace: "workspace", events: "events",
+  "ingress/feishu": "feishu", chat: "chat", workspace: "workspace", events: "events",
   "cards/:id/messages": "messages", "messages/:id/withdraw": "withdraw",
   "messages/:id/reroute": "reroute", "disambiguations/:id/pick": "pick",
   "cards/:id/new_attempt": "newAttempt", "cards/:id/stop": "stop",
@@ -16,6 +16,7 @@ const paths = {
 export type Operation = typeof paths[keyof typeof paths];
 
 interface Requests {
+  feishu: import("@holt/ingress-adapter").FeishuIngressRequest;
   chat: ChatRequest;
   messages: CardMessageRequest;
   withdraw: WithdrawRequest;
@@ -30,21 +31,25 @@ interface Requests {
 }
 export type Command = { [K in keyof Requests]: { op: K; body: Requests[K] } }[keyof Requests];
 
-export function route(req: IncomingMessage) {
+export function route(req: IncomingMessage, feishu?: boolean) {
   const path = req.url!.split("?")[0]!;
   const parts = path.split("/");
   const [, version, resource, encoded, action] = parts;
-  if (!path.startsWith("/") || version !== "v1") fail("NOT_FOUND");
+  if (!path.startsWith("/") || version !== "v1") fail(feishu ? "FORBIDDEN" : "NOT_FOUND");
   const pattern = parts.length === 5 ? resource + "/:id/" + action : path.slice(4);
-  if (!Object.hasOwn(paths, pattern)) fail("NOT_FOUND");
+  if (!Object.hasOwn(paths, pattern)) fail(feishu ? "FORBIDDEN" : "NOT_FOUND");
   const op = paths[pattern as keyof typeof paths];
+  const method = op === "workspace" || op === "events" ? "GET" : "POST";
+  if (feishu) {
+    if (req.method !== method || !["feishu", "pick", "decide", "workspace", "events"].includes(op)) fail("FORBIDDEN");
+  } else if (feishu === false && op === "feishu") fail("FORBIDDEN");
   let id = "";
-  if (encoded !== undefined) {
+  if (parts.length === 5 && encoded !== undefined) {
     try { id = decodeURIComponent(encoded); } catch { fail("INVALID_REQUEST"); }
     check(id.trim() && !/[\x00-\x1f\x7f/\\%]/.test(id) && ![".", ".."].includes(id.trim()));
     if (resource === "cards") check(isValidSegmentId(id));
   }
-  if (req.method !== (op === "workspace" || op === "events" ? "GET" : "POST")) {
+  if (req.method !== method) {
     throw new ControlPlaneFault("INVALID_REQUEST", undefined, 405);
   }
   return { op, id, canonicalPath: "/v1/" + pattern.replace(":id", () => encodeURIComponent(id)) };
@@ -63,6 +68,19 @@ function engine(v: unknown) { return v === "pi" || v === "codex" || v === "agy";
 
 function validate(op: keyof Requests, b: unknown): Body {
   fields(b, ...allowed[op]);
+  if (op === "feishu") {
+    check(text(b.messageId) && text(b.chatId) && text(b.text));
+    if (Buffer.byteLength(b.text) > 65536) fail("PAYLOAD_TOO_LARGE");
+    for (const id of [b.threadId, b.rootMessageId, b.replyToMessageId]) check(id === undefined || text(id));
+    if (b.mentions !== undefined) {
+      check(Array.isArray(b.mentions) && b.mentions.length <= 128);
+      for (const mention of b.mentions) {
+        fields(mention, "key", "name");
+        check(text(mention.key) && (mention.name === undefined || text(mention.name)));
+      }
+    }
+    return b;
+  }
   if (op === "ack") return b;
   if (op === "chat" || op === "messages") {
     if (op === "chat") check(text(b.conversationKey) && (b.clientSessionId === undefined || segment(b.clientSessionId)));
@@ -97,6 +115,7 @@ function validate(op: keyof Requests, b: unknown): Body {
 }
 const card = ["expectedRevision", "expectedAttemptId"];
 const allowed: Record<keyof Requests, string[]> = {
+  feishu: ["messageId", "chatId", "text", "mentions", "threadId", "rootMessageId", "replyToMessageId"],
   ack: [], chat: ["conversationKey","clientSessionId","text","attachments"],
   messages: ["text","attachments"], withdraw: ["expectedRevision"], reroute: ["expectedRevision","targetCardId"],
   pick: ["expectedRevision","cardId"], newAttempt: [...card,"goal","engine"], stop: card,

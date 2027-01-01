@@ -37,6 +37,7 @@ export interface ControlPlaneOptions {
   approvalGate?: import("@holt/approval-gate").ApprovalGateManager;
   store: HoltStateStore;
   auth: AuthPort;
+  feishuAuth?: import("./feishu-auth.js").FeishuAuthPort;
   dispatcher?: EventDispatcher;
   sse?: SseOptions;
   host?: string;
