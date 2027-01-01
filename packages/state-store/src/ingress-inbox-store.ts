@@ -75,7 +75,19 @@ const webFilter = `AND category='prompt' AND json_extract(payload_json,'$.source
   AND json_extract(payload_json,'$.envelope.channel')='web_client'`;
 
 export class SqliteIngressInboxStore implements IngressInboxStore {
-  constructor(private readonly db: DatabaseSync, private readonly filter: { webOnly?: boolean } = {}) {
+  private readonly predicate: (alias: "p" | "h", webOnly?: boolean) => string;
+  private readonly params: readonly string[];
+
+  constructor(private readonly db: DatabaseSync, { webOnly, scheduledWakeSpaceId: spaceId }:
+    { webOnly?: boolean; scheduledWakeSpaceId?: string } = {}) {
+    if (spaceId !== undefined && (webOnly !== undefined || !sqliteText(spaceId).trim()))
+      throw new RangeError("Invalid ingress inbox filter");
+    this.params = spaceId === undefined ? [] : [spaceId];
+    this.predicate = (alias, onlyWeb) => (spaceId === undefined ? "" :
+      `AND ${alias}.category='scheduled_wake' AND EXISTS (
+        SELECT 1 FROM trigger_runs r JOIN triggers t USING(trigger_id)
+        WHERE r.inbox_seq=${alias}.inbox_seq AND r.status='enqueued' AND t.space_id=?
+      )`) + (webOnly || onlyWeb ? webFilter : "");
     registerDbOwner(this, db);
   }
 
@@ -131,16 +143,16 @@ export class SqliteIngressInboxStore implements IngressInboxStore {
     return inImmediateTx(this.db, () => {
       const candidate = this.db.prepare(`
         SELECT ${columns} FROM ingress_inbox AS p
-        WHERE p.status = 'pending' ${options.webOnly || this.filter.webOnly ? webFilter : ''}
+        WHERE p.status = 'pending' ${this.predicate("p", options.webOnly)}
           AND (? IS NULL OR p.priority = ?)
           AND NOT EXISTS (SELECT 1 FROM json_each(?) AS e WHERE e.value = p.lane_key)
           AND NOT EXISTS (SELECT 1 FROM ingress_inbox AS a
                           WHERE a.lane_key = p.lane_key AND a.status = 'processing')
           AND NOT EXISTS (SELECT 1 FROM ingress_inbox AS h
                           WHERE h.lane_key = p.lane_key AND h.status = 'pending'
-                            AND h.inbox_seq < p.inbox_seq)
+                            AND h.inbox_seq < p.inbox_seq ${this.predicate("h", options.webOnly)})
         ORDER BY p.priority ASC, p.inbox_seq ASC LIMIT 1
-      `).get(priority ?? null, priority ?? null, excluded);
+      `).get(...this.params, priority ?? null, priority ?? null, excluded, ...this.params);
       if (!candidate) return undefined;
       // Validate before mutating so corrupted pending rows fail closed instead of being silently repaired.
       const decoded = toRecord(candidate);
@@ -198,20 +210,20 @@ export class SqliteIngressInboxStore implements IngressInboxStore {
     const cutoff = Math.max(-1, nowMs - olderThanMs);
     return inImmediateTx(this.db, () => {
       const candidates = this.db.prepare(`
-        SELECT ${columns} FROM ingress_inbox
-        WHERE status = 'processing' AND (? = 0 OR updated_at <= ?) ${options?.webOnly || this.filter.webOnly ? webFilter : ""}
-      `).all(olderThanMs, cutoff);
+        SELECT ${columns} FROM ingress_inbox AS p
+        WHERE status = 'processing' AND (? = 0 OR updated_at <= ?) ${this.predicate("p", options?.webOnly)}
+      `).all(olderThanMs, cutoff, ...this.params);
       for (const candidate of candidates) {
         toRecord(candidate);
       }
       const rows = this.db.prepare(`
-        UPDATE ingress_inbox
+        UPDATE ingress_inbox AS p
         SET status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'pending' END,
             last_error = CASE WHEN attempts >= ? THEN 'Recovered crash-loop exceeded max attempts' ELSE NULL END,
             updated_at = CASE WHEN ? >= updated_at THEN ? ELSE updated_at END
-        WHERE status = 'processing' AND (? = 0 OR updated_at <= ?) ${options?.webOnly || this.filter.webOnly ? webFilter : ""}
+        WHERE status = 'processing' AND (? = 0 OR updated_at <= ?) ${this.predicate("p", options?.webOnly)}
         RETURNING status
-      `).all(maxAttempts, maxAttempts, nowMs, nowMs, olderThanMs, cutoff);
+      `).all(maxAttempts, maxAttempts, nowMs, nowMs, olderThanMs, cutoff, ...this.params);
       const failed = rows.filter(row => row.status === "failed").length;
       return { requeued: rows.length - failed, failed };
     });
@@ -239,8 +251,8 @@ export class SqliteIngressInboxStore implements IngressInboxStore {
   listPending(limit?: number, options?: { webOnly?: boolean }) {
     if (limit !== undefined) positive(limit);
     return this.db.prepare(`
-      SELECT ${columns} FROM ingress_inbox WHERE status = 'pending' ${options?.webOnly || this.filter.webOnly ? webFilter : ""}
+      SELECT ${columns} FROM ingress_inbox AS p WHERE status = 'pending' ${this.predicate("p", options?.webOnly)}
       ORDER BY priority ASC, inbox_seq ASC LIMIT ?
-    `).all(limit ?? -1).map(toRecord);
+    `).all(...this.params, limit ?? -1).map(toRecord);
   }
 }
