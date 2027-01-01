@@ -17,6 +17,7 @@
     "@holt/ingress-adapter": "*",
     "@holt/router": "*",
     "@holt/mailbox-relay": "*",
+    "@holt/trigger-scheduler": "*",
     "@holt/state-store": "*"
   },
   "devDependencies": {
