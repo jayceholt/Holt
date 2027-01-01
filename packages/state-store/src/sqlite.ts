@@ -1,4 +1,4 @@
-import { CONTROL_SCHEMA_NAME, verifyControlSchema } from "@holt/bootstrap";
+import { CONTROL_SCHEMA_NAME, TRIGGER_SCHEMA_NAME, verifyControlSchema, verifyTriggerSchema } from "@holt/bootstrap";
 import { verifyWorkerSchema, verifyApprovalSchema, verifyTaskCoordinatorSchema, verifyCardRoutingSchema, tokenizeSql, verifyTaskCardSchema, type SqlToken } from "@holt/bootstrap";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -91,7 +91,7 @@ export function verifySchema(db: DatabaseSync): void {
   }
   if (!table.get("schema_migrations")) throw new Error("Missing schema_migrations table");
   const migration = db.prepare("SELECT 1 FROM schema_migrations WHERE version = ? AND name = ? COLLATE BINARY");
-  const names = ["phase0_initial_schema", "ingress_inbox_schema", "task_card_inbox_schema", "card_routing_schema", "task_coordinator_schema", "approval_gate_v1", "worker_runtime_v1", CONTROL_SCHEMA_NAME];
+  const names = ["phase0_initial_schema", "ingress_inbox_schema", "task_card_inbox_schema", "card_routing_schema", "task_coordinator_schema", "approval_gate_v1", "worker_runtime_v1", CONTROL_SCHEMA_NAME, TRIGGER_SCHEMA_NAME];
   for (const [i, name] of names.entries()) {
     if (!migration.get(i + 1, name)) throw new Error(`Unexpected schema migration at version ${i + 1}`);
   }
@@ -119,6 +119,7 @@ export function verifySchema(db: DatabaseSync): void {
   verifyApprovalSchema(db);
   verifyWorkerSchema(db);
   verifyControlSchema(db);
+  verifyTriggerSchema(db);
 }
 
 // Node 22 truncates SQLite TEXT at NUL. Check in SQLite before trusting the

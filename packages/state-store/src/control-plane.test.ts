@@ -46,7 +46,7 @@ const request = { method: "POST", canonicalPath: "/cards", normalizedBody: { b: 
 const command = { actorId: "actor", requestKey: "request", requestHash: computeCommandRequestHash(request), now: 5 };
 
 for (const version of [1, 2, 3, 4, 5, 6, 7]) {
-  test(`populated v${version} upgrades losslessly and v8 reinitializes without resetting state`, () => {
+  test(`populated v${version} upgrades losslessly and v9 reinitializes without resetting state`, () => {
     fixture((store, root, file) => {
       const db = new DatabaseSync(file);
       try {
@@ -194,4 +194,87 @@ test("epoch survives close and reopen and fails closed on missing or exhausted c
   } finally {
     store.close();
   }
+}));
+
+test("populated v8 upgrades to v9 without changing data, sequences or migration times", () => fixture((store, root, file) => {
+  const { db } = store;
+  db.exec("DROP TABLE trigger_runs; DROP TABLE triggers; DELETE FROM schema_migrations WHERE version=9");
+  store.controlResults.recordResult(input);
+  store.controlCommands.execute({ ...command, apply: () => ({ ok: true }) });
+  store.streamClock.allocateEpoch();
+  db.exec("DELETE FROM ingress_inbox WHERE inbox_seq=3; UPDATE schema_migrations SET applied_at=version");
+  const snapshot = () => [db.prepare("SELECT * FROM schema_migrations WHERE version<=8 ORDER BY version").all(),
+    ...["ingress_inbox", "control_turn_results", "control_command_replays", "control_stream_clock", "sqlite_sequence"]
+      .map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()),
+  ];
+  const before = snapshot();
+  assert.throws(() => HoltStateStore.open(file), /version 9/);
+  initDataDir(root);
+  assert.deepEqual(snapshot(), before);
+  const upgraded = HoltStateStore.open(file);
+  try {
+    assert.equal(upgraded.db.prepare("SELECT name FROM schema_migrations WHERE version=9").get()?.name, "trigger_scheduler_v1");
+    upgraded.db.exec(`INSERT INTO triggers VALUES ('t','s','p',NULL,2,'gate','goal',1,'report',NULL,'skip',1,1,2,1,1)`);
+    const migrations = db.prepare("SELECT * FROM schema_migrations ORDER BY version").all();
+    initDataDir(root);
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(db.prepare("SELECT * FROM schema_migrations ORDER BY version").all(), migrations);
+    assert.equal(db.prepare("SELECT run_at FROM triggers WHERE trigger_id='t'").get()?.run_at, 2);
+  } finally {
+    upgraded.close();
+  }
+}));
+
+test("v9 conflicts precede installation and incompatible DDL rolls back installation", () => fixture(({ db }, root) => {
+  db.exec("DROP TABLE trigger_runs; DROP TABLE triggers");
+  for (const name of ["'other'", "'trigger_scheduler_v1'||char(0)||'other'"]) {
+    db.exec(`UPDATE schema_migrations SET name=${name} WHERE version=9`);
+    assert.throws(() => initDataDir(root), /version 9/);
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('triggers','trigger_runs')").get(), undefined);
+  }
+  db.exec("DELETE FROM schema_migrations WHERE version=9; CREATE INDEX idx_trigger_running ON ingress_inbox(created_at)");
+  assert.throws(() => initDataDir(root), /idx_trigger_running/);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('triggers','trigger_runs')").get(), undefined);
+  assert.equal(db.prepare("SELECT 1 FROM schema_migrations WHERE version=9").get(), undefined);
+}));
+
+test("v9 rejects invalid policies, schedules and run states", () => fixture(({ db }) => {
+  db.exec(`INSERT INTO triggers VALUES ('t','s','p',NULL,2,'gate','goal',1,'report',NULL,'skip',1,1,2,1,1)`);
+  for (const change of [
+    "trigger_id=''", "trigger_id='a/b'", "trigger_id='a.'", "trigger_id='CoM1.txt'", "trigger_id='NUL'",
+    "trigger_id='x'||char(0)", "space_id=''", "principal_id='p'||char(0)", "cron='* * * * *'", "run_at=NULL",
+    "space_id=' '", "principal_id=char(9)", "run_at=NULL, cron=char(10)", "script_gate_command=char(32,13)", "suggested_goal=char(12288)",
+    "run_at=NULL, cron=''", "run_at=NULL, cron='x'||char(0)", "run_at=NULL, cron=printf('%257s','x')",
+    "run_at=-1, next_fire_at=NULL", "run_at=8640000000000001, next_fire_at=NULL", "next_fire_at=3",
+    "script_gate_command=printf('%65s','x')", "suggested_goal=printf('%1025s','x')", "suggested_goal='x'||char(0)",
+    "enabled=0", "enabled=2", "run_at=NULL, cron='* * * * *', next_fire_at=NULL",
+    "mode='inspection'", "suppress_active_duplicate=0", "mode='inspection', suppress_active_duplicate=2",
+    "misfire='other'", "catch_up_limit=2", "misfire='catch_up', catch_up_limit=11", "catch_up_limit=0",
+    "revision=0", "revision=9007199254740992", "created_at=-1", "updated_at=0", "updated_at=9007199254740992",
+  ]) assert.throws(() => db.exec(`UPDATE triggers SET ${change}`), /CHECK constraint/, change);
+  db.exec(`UPDATE triggers SET next_fire_at=NULL;
+    INSERT INTO triggers VALUES ('ok_1.a-b','s','p','* * * * *',NULL,'gate','goal',1,'inspection',0,'catch_up',10,1,8640000000000000,0,0);
+    INSERT INTO trigger_runs VALUES ('tw-t-2','t',2,1,'ready',0,0,NULL,NULL,NULL,1,1)`);
+  for (const change of [
+    "wake_id='wrong'", "scheduled_at=-1, wake_id='tw-t--1'", "scheduled_at=8640000000000001, wake_id='tw-t-8640000000000001'",
+    "trigger_revision=0", "trigger_revision=9007199254740992", "status='other'", "attempts=-1", "attempts=3",
+    "status='cancelled', attempts=4", "retry_at=-1", "retry_at=9007199254740992", "lease_until=2",
+    "status='running', attempts=1", "status='running', lease_until=2", "status='running', attempts=1, lease_until=1",
+    "status='running', attempts=1, lease_until=9007199254740992", "status='enqueued', attempts=1", "inbox_seq=1",
+    "status='enqueued', inbox_seq=1", "status='suppressed'", "status='failed', error_code='gate_failed'",
+    "status='failed', attempts=1", "status='failed', attempts=1, error_code='raw stderr'", "error_code='gate_failed'", "updated_at=0",
+  ]) assert.throws(() => db.exec(`UPDATE trigger_runs SET ${change}`), /CHECK constraint/, change);
+  db.exec(`UPDATE trigger_runs SET status='cancelled', attempts=0;
+    UPDATE trigger_runs SET status='running', attempts=1, lease_until=2;
+    INSERT INTO trigger_runs VALUES ('tw-t-3','t',3,1,'ready',0,0,NULL,NULL,NULL,1,1)`);
+  assert.throws(() => db.exec("UPDATE trigger_runs SET status='running', attempts=1, lease_until=3 WHERE scheduled_at=3"),
+    /UNIQUE constraint failed: trigger_runs.trigger_id/);
+  const fail = db.prepare("UPDATE trigger_runs SET status='failed', lease_until=NULL, error_code=? WHERE scheduled_at=2");
+  for (const code of ["gate_failed", "gate_timeout", "gate_invalid_output", "gate_unavailable", "lease_expired",
+    "source_conflict", "max_attempts"]) assert.equal(fail.run(code).changes, 1);
+  assert.throws(() => db.exec("DELETE FROM triggers WHERE trigger_id='t'"), /FOREIGN KEY/);
+  db.exec("UPDATE trigger_runs SET status='enqueued', attempts=1, inbox_seq=1 WHERE scheduled_at=3");
+  assert.throws(() => db.exec("DELETE FROM ingress_inbox WHERE inbox_seq=1"), /FOREIGN KEY/);
+  assert.throws(() => db.exec("UPDATE trigger_runs SET status='enqueued', error_code=NULL, inbox_seq=1 WHERE scheduled_at=2"),
+    /UNIQUE constraint failed: trigger_runs.inbox_seq/);
 }));
