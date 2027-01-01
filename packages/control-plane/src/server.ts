@@ -8,7 +8,7 @@ import { execute } from "./handlers.js";
 import { readPost, route } from "./http-router.js";
 import type { AuthPort, ControlPlaneOptions, Principal } from "./ports.js";
 import { createSseWriter } from "./sse-writer.js";
-import { workspace, domainVisible } from "./workspace.js";
+import { workspace, domainVisible, turnVisible } from "./workspace.js";
 
 function digest(value: string) { return createHash("sha256").update(value).digest(); }
 export function localBearer(secret: string, principal: Principal): AuthPort {
@@ -34,9 +34,11 @@ function json(res: ServerResponse, status: number, body: unknown) {
 
 export function createControlPlaneServer(options: ControlPlaneOptions) {
   const { dispatcher } = options;
+  let filteredStream: ControlPlaneOptions["events"];
   if (dispatcher) {
     const access = (actor: Principal, id: string) => domainVisible(options, actor, id);
-    options = { ...options, events: options.events ?? createSseWriter(dispatcher, options.sse, access) };
+    filteredStream = createSseWriter(dispatcher, options.sse, access, (actor, seq) => turnVisible(options, actor, seq));
+    options = { ...options, events: options.events ?? filteredStream };
   }
   const writes = new Set<Promise<void>>();
   const streams = new Set<ServerResponse>();
@@ -50,7 +52,10 @@ export function createControlPlaneServer(options: ControlPlaneOptions) {
           !(options.allowedHosts ?? [new URL(api.url).host]).includes(host)) fail("FORBIDDEN");
       if (req.headersDistinct.authorization?.length !== 1) fail("UNAUTHORIZED");
       const url = api.url;
-      const actor = await options.auth(authorization) ?? fail("UNAUTHORIZED");
+      const web = await options.auth(authorization);
+      const feishu = await options.feishuAuth?.(authorization);
+      if (web && feishu) fail("FORBIDDEN");
+      const actor = web ?? feishu ?? fail("UNAUTHORIZED");
       const site = req.headers["sec-fetch-site"];
       if (site === "cross-site" || (req.headersDistinct["sec-fetch-site"]?.length ?? 0) > 1) fail("FORBIDDEN");
       if (origin === undefined) {
@@ -58,13 +63,13 @@ export function createControlPlaneServer(options: ControlPlaneOptions) {
       } else if (req.headersDistinct.origin?.length !== 1 || !(options.allowedOrigins ?? [url]).includes(origin)) {
         fail("FORBIDDEN");
       }
-      const target = route(req);
+      const target = route(req, !!feishu);
       if (target.op === "workspace") return json(res, 200, workspace(options, actor));
       if (target.op === "events") {
         if (stopping) fail("UNAVAILABLE");
         streams.add(res);
         res.once("close", () => streams.delete(res));
-        const stream = options.events ?? fail("UNAVAILABLE");
+        const stream = (feishu?.feishu.allowedChatIds ? filteredStream : options.events) ?? fail("UNAVAILABLE");
         if ((req.headersDistinct["last-event-id"]?.length ?? 0) > 1) fail("INVALID_REQUEST");
         res.setHeader("Content-Type", "text/event-stream");
         await stream(req, res, actor, req.headers["last-event-id"] as string | undefined);

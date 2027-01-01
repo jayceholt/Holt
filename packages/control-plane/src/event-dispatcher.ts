@@ -23,6 +23,7 @@ export interface DispatcherOptions {
   canAccessCard?(actor: Principal, cardId: string): boolean;
 }
 interface Frame extends Visibility {
+  inboxSeq?: number;
   choice?: Extract<ControlEventInput, { type: "route.disambiguate" }>["data"];
   id: bigint;
   bytes: number;
@@ -107,12 +108,14 @@ export class EventDispatcher {
   }
 
   // Advance over hidden frames without exposing their payload to the writer.
-  readAfter(cursor: bigint, actor: Principal, access?: DispatcherOptions["canAccessCard"]) {
+  readAfter(cursor: bigint, actor: Principal, access?: DispatcherOptions["canAccessCard"],
+    allowTurn?: (actor: Principal, seq: number) => boolean) {
     if (cursor < this.floor) fail("RESYNC_REQUIRED");
     const frame = this.ring.get(cursor + 1n);
     if (!frame) return;
     const hidden = { id: frame.id, wire: undefined };
     if (!this.visible(actor, frame, access)) return hidden;
+    if (frame.inboxSeq !== undefined && allowTurn && !allowTurn(actor, frame.inboxSeq)) return hidden;
     const choice = frame.choice;
     if (choice) {
       const candidates = visibleCandidates(choice.candidates,
@@ -179,7 +182,8 @@ export class EventDispatcher {
       if (bytes > Math.min(this.maxFrameBytes, this.maxBytes)) throw new Error("Control frame too large");
       this.counter++;
       const choice = event.type === "route.disambiguate" ? structuredClone(event.data) : undefined;
-      this.ring.set(id, { ...owner, choice, id, wire, bytes });
+      const inboxSeq = "inboxSeq" in event.data ? event.data.inboxSeq : undefined;
+      this.ring.set(id, { ...owner, inboxSeq, choice, id, wire, bytes });
       this.bytes += bytes;
       while (this.bytes > this.maxBytes || this.ring.size > this.maxEvents) {
         const oldest = this.floor + 1n;
@@ -201,7 +205,7 @@ export class EventDispatcher {
   invalidate() {
     if (this.closed) return;
     this.reset();
-    this.epoch = BigInt(this.options.allocateEpoch());
+    this.epoch = BigInt(options.allocateEpoch());
   }
 
   close() {
