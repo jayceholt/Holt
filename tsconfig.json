@@ -11,6 +11,7 @@
     { "path": "packages/ingress-adapter" },
     { "path": "packages/router" },
     { "path": "packages/control-plane" },
+    { "path": "./packages/feishu-bot" },
     { "path": "packages/web" },
     { "path": "packages/web-mvp" }
   ]
