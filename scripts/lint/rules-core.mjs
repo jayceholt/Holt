@@ -10,6 +10,7 @@ const matrix = new Map(Object.entries({
   "engine-gateway": ["contracts","approval-gate bootstrap state-store task-coordinator"],
   "mailbox-relay": ["contracts","approval-gate bootstrap engine-gateway state-store task-coordinator"],
   router: ["contracts ingress-adapter","task-coordinator bootstrap state-store"],
+  "feishu-bot": ["contracts ingress-adapter state-store","bootstrap control-plane"],
   "control-plane": ["approval-gate contracts ingress-adapter router mailbox-relay state-store","bootstrap web-mvp"]
 }));
 const secrets = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]+?-----END \1-----|(?<![A-Za-z0-9_-])(?:gh[po]_[A-Za-z0-9]{36}\b|sk-[\w-]{20,}|AKIA[A-Z0-9]{16}\b)/g;

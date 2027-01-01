@@ -22,6 +22,7 @@
 | 层 | 包 | 生产依赖 |
 |---|---|---|
 | 3 | control-plane | approval-gate、contracts、ingress-adapter、router、mailbox-relay、state-store |
+| 3 | feishu-bot | contracts、ingress-adapter、state-store |
 | 2 | router | contracts、ingress-adapter |
 | 2 | state-store | contracts、bootstrap |
 | 1 | approval-gate | contracts |
