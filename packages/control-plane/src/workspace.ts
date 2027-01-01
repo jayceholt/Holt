@@ -1,7 +1,8 @@
 import { formatTurnId, validateRoutingScope, isValidArtifactUri, type CardInboxRecord, type CardInboxView, type CardMessageId,
   type CardView, type MailboxEvent, type MailboxReportView, type RoutingScope, type WorkspaceSnapshot,
   type AttemptView, type TurnView, type InboundEnvelope } from "@holt/contracts";
-import { SqliteCardRoutingTxBridge } from "@holt/state-store";
+import type { FeishuAuthPrincipal } from "./feishu-auth.js";
+import { SqliteFeishuBotStore, SqliteCardRoutingTxBridge } from "@holt/state-store";
 import type { ControlPlaneOptions, Principal } from "./ports.js";
 import { fail } from "./errors.js";
 
@@ -35,10 +36,36 @@ export function scopeFor(session: string): RoutingScope | undefined {
   return scope.ok ? scope.value : undefined;
 }
 
+export function turnVisible({ store }: ControlPlaneOptions, actor: Principal, seq: number) {
+  const { feishu } = actor as Partial<FeishuAuthPrincipal>;
+  if (!feishu?.allowedChatIds) return true;
+  const binding = new SqliteFeishuBotStore(store.db).findTurn(feishu.scope, formatTurnId(seq));
+  return !binding || feishu.allowedChatIds.includes(binding.chatId);
+}
+
+function chatAllowsCard({ store }: ControlPlaneOptions, actor: Principal, id: string, scope?: RoutingScope) {
+  const { feishu } = actor as Partial<FeishuAuthPrincipal>;
+  if (!feishu?.allowedChatIds) return true;
+  // A card may have multiple threads. Every bound chat must be allowed.
+  const rows = store.db.prepare("SELECT chat_id FROM feishu_thread_bindings WHERE scope=? AND card_id=?");
+  for (const row of rows.iterate(feishu.scope, id))
+    if (!feishu.allowedChatIds.includes(String(row.chat_id))) return false;
+  if (scope?.channel === "feishu") {
+    let found = false;
+    const byKey = store.db.prepare("SELECT chat_id FROM feishu_thread_bindings WHERE scope=? AND conversation_key=?");
+    for (const row of byKey.iterate(feishu.scope, scope.conversationKey)) {
+      found = true;
+      if (!feishu.allowedChatIds.includes(String(row.chat_id))) return false;
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
 export function domainVisible(options: ControlPlaneOptions, actor: Principal, id: string) {
   const task = options.store.tasks.get(id);
   const scope = task && scopeFor(task.sessionId);
-  return (!scope || scope.principalId === actor.principalId) &&
+  return chatAllowsCard(options, actor, id, scope) && (!scope || scope.principalId === actor.principalId) &&
     (!options.domain?.canAccessCard || options.domain.canAccessCard(actor, id) === true);
 }
 
@@ -113,7 +140,8 @@ export function workspace(options: ControlPlaneOptions, actor: Principal): Works
     }
     const open = new Set(cards.map(c => c.cardId));
     const cardInbox = db.prepare("SELECT card_seq FROM card_inbox WHERE status IN ('queued','claimed') ORDER BY card_seq")
-      .all().map(r => store.cardInbox.getVersioned(Number(r.card_seq))!).filter(r => open.has(r.record.cardId)).map(inboxView);
+      .all().map(r => store.cardInbox.getVersioned(Number(r.card_seq))!).filter(r => open.has(r.record.cardId) &&
+        turnVisible(options, actor, r.record.ingressSeq)).map(inboxView);
     const approvals = store.approvals.listPending(Number.MAX_SAFE_INTEGER).filter(a => open.has(a.taskId))
       .map(({ approvalId, taskId, attemptId, nodeId, requestedAt, expiresAt, riskLevel, proposal }) => ({
         approvalId, taskId, cardId: taskId, attemptId, nodeId, requestedAt, expiresAt, revision: 1, riskLevel,
@@ -132,6 +160,7 @@ export function workspace(options: ControlPlaneOptions, actor: Principal): Works
         ORDER BY updated_at DESC,inbox_seq DESC LIMIT 100) ORDER BY inbox_seq`).all(actor.principalId, Date.now());
     for (const row of rows) {
       const inboxSeq = Number(row.inbox_seq);
+      if (!turnVisible(options, actor, inboxSeq)) continue;
       const ingress = store.ingressInbox.getBySeq(inboxSeq)!;
       const result = store.controlResults.getByInboxSeq(inboxSeq);
       let outcome = result?.result;
@@ -150,7 +179,8 @@ export function workspace(options: ControlPlaneOptions, actor: Principal): Works
       options.dispatcher?.snapshot(actor, (principal, id) => domainVisible(options, principal, id)) ??
       { cursor: "0", drafts: [] };
     if (!Array.isArray(drafts) || typeof cursor !== "string") fail("INTERNAL_ERROR");
-    const snapshot = { cards, cardInbox, attempts, approvals, reports, turns, cursor, drafts, generatedAt: Date.now() };
+    const snapshot = { cards, cardInbox, attempts, approvals, reports, turns, cursor,
+      drafts: drafts.filter(d => turnVisible(options, actor, d.inboxSeq)), generatedAt: Date.now() };
     db.exec("COMMIT");
     return snapshot;
   } finally {

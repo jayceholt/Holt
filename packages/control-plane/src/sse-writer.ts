@@ -1,4 +1,4 @@
-import type { ControlPlaneOptions, ControlPlaneDomainPorts } from "./ports.js";
+import type { Principal, ControlPlaneOptions, ControlPlaneDomainPorts } from "./ports.js";
 import type { EventDispatcher } from "./event-dispatcher.js";
 import { fail } from "./errors.js";
 
@@ -10,7 +10,8 @@ export interface SseOptions {
 
 export function createSseWriter(dispatcher: EventDispatcher,
   { maxConnections = 32, heartbeatMs = 15000, drainTimeoutMs = 10000 }: SseOptions = {},
-  access?: ControlPlaneDomainPorts["canAccessCard"]): NonNullable<ControlPlaneOptions["events"]> {
+  access?: ControlPlaneDomainPorts["canAccessCard"],
+  allowTurn?: (actor: Principal, seq: number) => boolean): NonNullable<ControlPlaneOptions["events"]> {
   return (req, res, actor, value) => {
     let sentCursor = dispatcher.resume(value);
     if (dispatcher.connections >= maxConnections) fail("UNAVAILABLE");
@@ -46,7 +47,7 @@ export function createSseWriter(dispatcher: EventDispatcher,
     function pump() {
       try {
         while (!closed && !blocked) {
-          const next = dispatcher.readAfter(sentCursor, actor, access);
+          const next = dispatcher.readAfter(sentCursor, actor, access, allowTurn);
           if (!next) break;
           if (next.wire) write(next.wire);
           // A false return means accepted, with subsequent writes deferred.
