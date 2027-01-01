@@ -24,7 +24,7 @@ import {
 import type { AnyRouterCategoryHandler, IngressGuard, IngressGuardFn } from "./types.js";
 
 export interface BufferedRouterOrchestratorOptions<TResult = unknown> extends
-  Pick<IngressInboxDispatcherOptions<TResult>, "completion" | "onCommitted" | "eventSink"> {
+  Pick<IngressInboxDispatcherOptions<TResult>, "completion" | "onCommitted" | "eventSink" | "foregroundSources"> {
   readonly cardHandoff?: IngressCardHandoffPort;
   readonly store: IngressInboxStore;
   readonly guards?: IngressGuardRegistry | readonly (readonly [string, IngressGuard])[];
@@ -346,7 +346,7 @@ export class BufferedRouterOrchestrator<TResult = unknown> implements Downstream
       Object.create(null);
     for (const key of [
       "completion", "onCommitted", "eventSink", "cardHandoff", "now", "maxFastConcurrency", "maxNormalConcurrency", "maxAttempts", "recoveryOlderThanMs",
-      "webOnly", "recoverOnStart", "externalPollIntervalMs", "onProcessed", "onError",
+      "webOnly", "foregroundSources", "recoverOnStart", "externalPollIntervalMs", "onProcessed", "onError",
     ] as const) {
       const value = readConfig(options, key);
       if (value !== undefined) {

@@ -34,15 +34,33 @@ export interface IngressInboxEnqueueResult {
   readonly deduplicated: boolean;
 }
 
-export interface IngressInboxClaimOptions {
+export const foregroundSources = Object.freeze([
+  Object.freeze({ category: "prompt", source: "web_prompt", channel: "web_client" } as const),
+  Object.freeze({ category: "prompt", source: "feishu_prompt", channel: "feishu" } as const),
+]);
+export type ForegroundSourceRule = typeof foregroundSources[number];
+export const webForegroundSources = Object.freeze(foregroundSources.slice(0, 1));
+
+export interface IngressSourceFilter {
   readonly webOnly?: boolean;
+  readonly foregroundSources?: readonly ForegroundSourceRule[];
+  readonly allowedSources?: readonly ForegroundSourceRule[];
+}
+
+export function allowedForegroundSources(...filters: IngressSourceFilter[]) {
+  return foregroundSources.filter(rule => filters.every(filter =>
+    (!filter.webOnly || rule.source === "web_prompt") &&
+    [filter.foregroundSources, filter.allowedSources].every(list => list === undefined ||
+      list.some(r => r.category === rule.category && r.source === rule.source && r.channel === rule.channel))));
+}
+
+export interface IngressInboxClaimOptions extends IngressSourceFilter {
   readonly excludeLanes?: readonly string[];
   readonly priority?: IngressInboxPriority;
   readonly nowMs: TimestampMs;
 }
 
-export interface IngressInboxRecoveryOptions {
-  readonly webOnly?: boolean;
+export interface IngressInboxRecoveryOptions extends IngressSourceFilter {
   readonly olderThanMs?: number;
   readonly maxAttempts?: number;
 }
@@ -79,5 +97,5 @@ export interface IngressInboxStore {
     options?: IngressInboxRecoveryOptions,
   ): IngressInboxRecoveryResult;
   listByLane(laneKey: string, options?: IngressInboxListOptions): readonly IngressInboxRecord[];
-  listPending(limit?: number, options?: { webOnly?: boolean }): readonly IngressInboxRecord[];
+  listPending(limit?: number, options?: IngressSourceFilter): readonly IngressInboxRecord[];
 }
