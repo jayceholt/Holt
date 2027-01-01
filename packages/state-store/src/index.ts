@@ -35,3 +35,4 @@ export function computeCommandRequestHash(
   return "canonicalPath" in request ? controlHash(request) : coordinatorHash(request);
 }
 export * from "./ingress-completion-store.js";
+export * from "./feishu-bot-store.js";

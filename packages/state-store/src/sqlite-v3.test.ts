@@ -37,7 +37,7 @@ test("open accepts v3 and verification rejects incomplete or altered schema", t 
   for (const name of ["idx_control_choice_id", "idx_control_choice_expiry", "idx_control_recent", "idx_control_replay_created"]) {
     reject(`DROP INDEX ${name}`, new RegExp(name));
   }
-  for (const version of [1, 2, 3, 4, 5, 6, 7, 8]) {
+  for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
     const error = new RegExp(`version ${version}`);
     reject(`UPDATE schema_migrations SET name='other' WHERE version=${version}`, error);
     reject(`DELETE FROM schema_migrations WHERE version=${version}`, error);
@@ -62,7 +62,7 @@ test("open accepts v3 and verification rejects incomplete or altered schema", t 
   altered("card_inbox", "REFERENCES ingress_inbox(inbox_seq) ON DELETE RESTRICT");
   altered("card_inbox", "ON DELETE RESTRICT", "ON DELETE CASCADE");
   altered("card_inbox", "REFERENCES task_attempts(card_id, attempt_id)", "REFERENCES task_attempts(attempt_id, card_id)");
-  reject("INSERT INTO schema_migrations VALUES (9,'unknown',1)", /migration count/);
+  reject("INSERT INTO schema_migrations VALUES (10,'unknown',1)", /migration count/);
   reject("DROP TABLE schema_migrations", /schema_migrations/);
   reject("DROP TABLE task_cards; CREATE TABLE task_cards(card_id TEXT PRIMARY KEY)", /STRICT/);
   reject("DROP TRIGGER validate_card_inbox_seq_UPDATE", /validate_card_inbox_seq_UPDATE/);

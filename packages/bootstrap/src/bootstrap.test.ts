@@ -418,6 +418,10 @@ describe("initDataDir", () => {
       "control_stream_clock",
       "control_turn_results",
       "eval_traces",
+      "feishu_card_bindings",
+      "feishu_dedup_events",
+      "feishu_stream_cursors",
+      "feishu_thread_bindings",
       "ingress_inbox",
       "mailbox_events",
       "nodes",
@@ -477,9 +481,10 @@ describe("initDataDir", () => {
       const migrations = db
         .prepare("SELECT version, name FROM schema_migrations ORDER BY version")
         .all() as Array<{ version: number; name: string }>;
-      assert.equal(migrations.length, 8);
+      assert.equal(migrations.length, 9);
       assert.deepEqual(migrations.map(row => [row.version, row.name]).slice(2), [
         [3, "task_card_inbox_schema"], [4, "card_routing_schema"], [5, "task_coordinator_schema"], [6, "approval_gate_v1"], [7, "worker_runtime_v1"], [8, "control_plane_v1"],
+        [9, "feishu_bot_v1"],
       ]);
       assert.deepEqual(db.prepare("SELECT * FROM scheduler_limits ORDER BY scope_id").all().map(Object.values),
         [["*", 3, "[]"], ["local", 2, '["personal-agent"]']]);
@@ -559,7 +564,7 @@ describe("initDataDir", () => {
       const saved = dbAfter.prepare("SELECT label,last_heartbeat_at FROM nodes WHERE node_id='local'").get();
       assert.equal(saved?.label, "Customized");
       assert.equal(saved?.last_heartbeat_at, 42);
-      assert.equal(dbAfter.prepare("SELECT count(*) AS n FROM schema_migrations").get()?.n, 8);
+      assert.equal(dbAfter.prepare("SELECT count(*) AS n FROM schema_migrations").get()?.n, 9);
       const nodeCount = dbAfter
         .prepare("SELECT COUNT(*) AS cnt FROM nodes WHERE node_id = ?")
         .get("local") as { cnt: number };
@@ -637,7 +642,7 @@ describe("initDataDir", () => {
         VALUES ('saved','lane','fast','command','{}',1,1)`);
       initDataDir(root);
       assert.deepEqual(db.prepare("SELECT name FROM schema_migrations ORDER BY version").all()
-        .map((row) => row.name), ["phase0_initial_schema", "ingress_inbox_schema", "task_card_inbox_schema", "card_routing_schema", "task_coordinator_schema", "approval_gate_v1", "worker_runtime_v1", "control_plane_v1"]);
+        .map((row) => row.name), ["phase0_initial_schema", "ingress_inbox_schema", "task_card_inbox_schema", "card_routing_schema", "task_coordinator_schema", "approval_gate_v1", "worker_runtime_v1", "control_plane_v1", "feishu_bot_v1"]);
       assert.equal(db.prepare("SELECT label FROM nodes WHERE node_id='custom'").get()?.label, "Saved");
       assert.equal(db.prepare("SELECT source_event_id FROM ingress_inbox").get()?.source_event_id, "saved");
 
@@ -882,6 +887,11 @@ describe("initDataDir", () => {
         ["pending_disambiguations", "idx_disambiguation_expiry", "expires_at", "prompt_seq"],
         ["pending_disambiguations", "idx_disambiguation_scope", "scope_key", "prompt_seq"],
         ["eval_traces", "idx_eval_traces_recorded", "recorded_at"],
+        ["feishu_card_bindings", "idx_feishu_action_expiry", "state", "expires_at"],
+        ["feishu_thread_bindings", "idx_feishu_card_route", "scope", "card_id", "updated_at"],
+        ["feishu_dedup_events", "idx_feishu_expiry", "expires_at"],
+        ["feishu_dedup_events", "idx_feishu_ready", "state", "ready_at", "seq"],
+        ["feishu_thread_bindings", "idx_feishu_thread", "scope", "chat_id", "thread_id"],
         ["ingress_inbox", "idx_inbox_lane_status_seq", "lane_key", "status", "inbox_seq"],
         ["ingress_inbox", "idx_inbox_pending", "priority", "inbox_seq"],
         ["ingress_inbox", "idx_inbox_processing_lane", "lane_key"],
@@ -1039,7 +1049,7 @@ describe("cli", () => {
       const parsed = JSON.parse(result.stdout) as InitDataResult;
       assert.equal(parsed.paths.rootDir, expected);
       assert.equal(parsed.walMode, "wal");
-      assert.equal(parsed.tables.length, 25);
+      assert.equal(parsed.tables.length, 29);
       assert.equal(parsed.dbInitialized, true);
       assert.ok(fs.statSync(path.join(expected, "holt.sqlite")).isFile());
       assert.ok(fs.statSync(path.join(expected, "skills", "personal")).isDirectory());
